@@ -8,6 +8,7 @@ from .config import Settings
 from .handler import LanShelfHandler
 from .pairing import Pairing
 from .transfers import TransferLimiter
+from .uploads import UploadManager
 
 
 class LanShelfServer(ThreadingHTTPServer):
@@ -30,6 +31,7 @@ class LanShelfServer(ThreadingHTTPServer):
         self.settings = settings or Settings()
         self.transfers = TransferLimiter(self.settings.max_transfers)
         self.pairing = Pairing()
+        self.uploads = UploadManager(root)
         super().__init__(address, LanShelfHandler)
 
     def set_pin(self, pin: str) -> None:

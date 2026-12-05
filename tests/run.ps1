@@ -9,6 +9,7 @@ py -3.14 -m py_compile `
     lanshelf\pairing.py `
     lanshelf\server.py `
     lanshelf\transfers.py
+    lanshelf\uploads.py
 
 node --check web\app.js
 node --check web\pairing.js

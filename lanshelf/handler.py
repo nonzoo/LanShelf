@@ -23,7 +23,7 @@ from lanshelf.files import (
     resolve_file,
 )
 from lanshelf.transfers import TransferLimitExceeded
-
+from lanshelf.uploads import UploadError
 
 
 if TYPE_CHECKING:
@@ -153,6 +153,12 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             self._handle_logout()
             return
 
+        if parsed.path.startswith("/api/uploads/"):
+            self._handle_upload_post(parsed)
+            return
+
+        # The request body, if any, is never read here.
+
         # The request body, if any, is never read here.
         self.close_connection = True
         self._send_json(
@@ -175,6 +181,9 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                     "version": __version__,
                     "max_transfers": self.app_server.settings.max_transfers,
                     "active_transfers": self.app_server.transfers.active,
+                    "uploads_enabled": (
+                        self.app_server.settings.uploads_enabled
+                    ),
                 },
                 head_only,
             )
@@ -234,6 +243,10 @@ class LanShelfHandler(BaseHTTPRequestHandler):
 
         if path == "/api/list":
             self._handle_list(parsed.query, head_only)
+            return
+
+        if path.startswith("/api/uploads/"):
+            self._handle_upload_status(path, head_only)
             return
 
         if path == "/files" or path.startswith("/files/"):
@@ -400,6 +413,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         payload = {
             "authenticated": authenticated,
             "max_transfers": self.app_server.settings.max_transfers,
+            "uploads_enabled": self.app_server.settings.uploads_enabled,
         }
 
         if authenticated:
@@ -491,6 +505,197 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             return None
 
         return payload
+
+    
+    def _handle_upload_post(self, parsed) -> None:
+        if not self._request_is_allowed():
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "authentication required"},
+                False,
+            )
+            return
+
+        if not self._csrf_is_valid():
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "invalid CSRF token"},
+                False,
+            )
+            return
+
+        if not self.app_server.settings.uploads_enabled:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "uploads are disabled"},
+                False,
+            )
+            return
+
+        try:
+            if parsed.path == "/api/uploads/start":
+                self._handle_upload_start()
+                return
+
+            suffix = parsed.path[len("/api/uploads/"):]
+            parts = suffix.split("/")
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "unknown upload route"},
+                    False,
+                )
+                return
+
+            upload_id, action = parts
+            if action == "chunk":
+                self._handle_upload_chunk(upload_id, parsed.query)
+            elif action == "finish":
+                self._handle_upload_finish(upload_id)
+            elif action == "cancel":
+                self._handle_upload_cancel(upload_id)
+            else:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "unknown upload route"},
+                    False,
+                )
+        except UploadError as exc:
+            self._send_json(
+                exc.status,
+                {"error": exc.message, **exc.extra},
+                False,
+                extra_headers=exc.headers,
+            )
+
+    def _handle_upload_start(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+
+        result = self.app_server.uploads.start(
+            name=payload.get("name"),
+            size=payload.get("size"),
+            folder=payload.get("folder", "/"),
+        )
+        self._send_json(HTTPStatus.CREATED, result, False)
+
+    def _handle_upload_chunk(self, upload_id: str, query: str) -> None:
+        try:
+            params = parse_qs(query, keep_blank_values=True)
+            raw_offset = params.get("offset", [""])[0]
+            try:
+                offset = int(raw_offset)
+            except (TypeError, ValueError) as exc:
+                raise UploadError(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid offset",
+                ) from exc
+
+            if self.headers.get("Transfer-Encoding"):
+                raise UploadError(
+                    HTTPStatus.BAD_REQUEST,
+                    "unsupported transfer encoding",
+                )
+
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length) if raw_length is not None else -1
+            except ValueError as exc:
+                raise UploadError(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid request size",
+                ) from exc
+
+            if length < 0:
+                raise UploadError(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid request size",
+                )
+
+            content_type = (
+                self.headers.get("Content-Type", "")
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
+            if content_type != "application/octet-stream":
+                raise UploadError(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    "expected application/octet-stream",
+                )
+
+            try:
+                with self.app_server.transfers.slot():
+                    payload = self.app_server.uploads.append_chunk(
+                        upload_id,
+                        offset,
+                        self.rfile,
+                        length,
+                    )
+            except TransferLimitExceeded as exc:
+                raise UploadError(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "too many transfers",
+                    headers={"Retry-After": "1"},
+                ) from exc
+        except UploadError:
+            self.close_connection = True
+            raise
+
+        self._send_json(HTTPStatus.OK, payload, False)
+
+    def _handle_upload_finish(self, upload_id: str) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+
+        try:
+            with self.app_server.transfers.slot():
+                result = self.app_server.uploads.finish(upload_id)
+        except TransferLimitExceeded as exc:
+            raise UploadError(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "too many transfers",
+                headers={"Retry-After": "1"},
+            ) from exc
+
+        self._send_json(HTTPStatus.OK, result, False)
+
+    def _handle_upload_cancel(self, upload_id: str) -> None:
+        # Cancel carries no body; close so leftover bytes cannot be
+        # mistaken for the next request.
+        self.close_connection = True
+        result = self.app_server.uploads.cancel(upload_id)
+        self._send_json(HTTPStatus.OK, result, False)
+
+    def _handle_upload_status(self, path: str, head_only: bool) -> None:
+        upload_id = path[len("/api/uploads/"):]
+        if not upload_id or "/" in upload_id:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "upload not found"},
+                head_only,
+            )
+            return
+
+        try:
+            payload = self.app_server.uploads.status(upload_id)
+        except UploadError as exc:
+            self._send_json(
+                exc.status,
+                {"error": exc.message, **exc.extra},
+                head_only,
+                extra_headers=exc.headers,
+            )
+            return
+
+        self._send_json(HTTPStatus.OK, payload, head_only)
 
     def _send_login_required(self, head_only: bool) -> None:
         self._send_json(

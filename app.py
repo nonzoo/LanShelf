@@ -130,6 +130,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             f"(default: {DEFAULT_MAX_TRANSFERS})"
         ),
     )
+    parser.add_argument(
+        "--no-uploads",
+        action="store_true",
+        help="disable uploads and make the share read-only",
+    )
 
     
     args = parser.parse_args(argv)
@@ -357,6 +362,8 @@ def print_banner(
     suffix = " (generated; use --pin to choose one)" if generated else ""
     print(f"PIN:     {pin}{suffix}")
     print(f"Transfers: up to {server.settings.max_transfers} at a time")
+    uploads = "enabled" if server.settings.uploads_enabled else "disabled"
+    print(f"Uploads: {uploads}")
     print(f"Local:   http://127.0.0.1:{port}")
 
     primary_url: str | None = None
@@ -429,7 +436,10 @@ def main(argv: list[str] | None = None) -> int:
     generated = args.pin is None
     pin = generate_pin() if generated else args.pin
     auth = Auth(pin)
-    settings = Settings(max_transfers=args.max_transfers)
+    settings = Settings(
+        max_transfers=args.max_transfers,
+        uploads_enabled=not args.no_uploads,
+    )
 
     try:
         server = create_server(
