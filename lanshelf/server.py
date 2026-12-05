@@ -6,6 +6,7 @@ from pathlib import Path
 from .auth import Auth
 from .config import Settings
 from .handler import LanShelfHandler
+from .pairing import Pairing
 from .transfers import TransferLimiter
 
 
@@ -28,7 +29,13 @@ class LanShelfServer(ThreadingHTTPServer):
         self.auth = auth
         self.settings = settings or Settings()
         self.transfers = TransferLimiter(self.settings.max_transfers)
+        self.pairing = Pairing()
         super().__init__(address, LanShelfHandler)
+
+    def set_pin(self, pin: str) -> None:
+        """Change the PIN and revoke sessions and outstanding QR tokens."""
+        self.auth.set_pin(pin)
+        self.pairing.revoke_all()
 
 
 def create_server(

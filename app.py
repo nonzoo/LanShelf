@@ -4,7 +4,6 @@ import argparse
 import ipaddress
 import os
 import re
-import secrets
 import socket
 import subprocess
 import sys
@@ -12,12 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lanshelf import __version__
-from lanshelf.auth import Auth
+from lanshelf.auth import Auth, generate_pin
 from lanshelf.config import (
     DEFAULT_MAX_TRANSFERS,
     MAX_TRANSFERS_LIMIT,
     Settings,
 )
+from lanshelf.pairing import pairing_url
 from lanshelf.server import LanShelfServer, create_server
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -87,9 +87,6 @@ def normalize_pin(raw: str) -> str:
         raise ValueError("--pin must be 4 to 12 digits")
     return pin
 
-
-def generate_pin() -> str:
-    return "".join(secrets.choice("0123456789") for _ in range(6))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -407,7 +404,11 @@ def print_banner(
         print("Network: unavailable (bound to loopback).")
 
     if primary_url:
-        print_qr_code(primary_url)
+        token, ttl = server.pairing.issue()
+        pair_url = pairing_url(primary_url, token)
+        print(f"Pair:    {pair_url}")
+        print(f"         QR valid for {ttl // 60} minutes; PIN works too.")
+        print_qr_code(pair_url)
 
     print("Press Ctrl+C to stop.")
 

@@ -13,6 +13,10 @@ ATTEMPT_WINDOW_SECONDS = 5 * 60
 MAX_TRACKED_ADDRESSES = 1024
 
 
+def generate_pin() -> str:
+    return "".join(secrets.choice("0123456789") for _ in range(6))
+
+
 class Auth:
     """PIN check, in-memory sessions, and per-address login throttling."""
 
@@ -37,6 +41,17 @@ class Auth:
         if not isinstance(pin, str):
             return False
         return hmac.compare_digest(pin.encode("utf-8"), self._pin)
+
+    def set_pin(self, pin: str) -> None:
+        """Replace the PIN and revoke every existing session."""
+        if not isinstance(pin, str) or not pin:
+            raise ValueError("pin must be a non-empty string")
+
+        with self._lock:
+            self._pin = pin.encode("utf-8")
+            self._sessions.clear()
+            self._csrf_tokens.clear()
+            self._attempts.clear()
 
     def begin_attempt(self, address: str) -> int:
         """Reserve a login attempt; return retry-after seconds when blocked."""

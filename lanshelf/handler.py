@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 STATIC_ROUTES = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/pairing.js": ("pairing.js", "text/javascript; charset=utf-8"),
     "/static/transfers.js": ("transfers.js", "text/javascript; charset=utf-8"),
 }
 
@@ -125,7 +126,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"LanShelf/{__version__}"
     sys_version = ""
-    timeout = 30
+    timeout = 120
 
     @property
     def app_server(self) -> "LanShelfServer":
@@ -142,6 +143,10 @@ class LanShelfHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/login":
             self._handle_login()
+            return
+
+        if parsed.path == "/api/pair":
+            self._handle_pair()
             return
 
         if parsed.path == "/api/logout":
@@ -194,7 +199,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             self._handle_session(head_only)
             return
 
-        if path in ("/api/login", "/api/logout"):
+        if path in ("/api/login", "/api/logout", "/api/pair"):
             self._send_json(
                 HTTPStatus.METHOD_NOT_ALLOWED,
                 {"error": "method not allowed"},
@@ -277,6 +282,12 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         morsel = cookies.get(SESSION_COOKIE)
         return morsel.value if morsel is not None else None
 
+    def _session_cookie(self, token: str, ttl: int) -> str:
+        return (
+            f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; "
+            f"SameSite=Strict; Max-Age={ttl}"
+        )
+
     def _handle_login(self) -> None:
         address = self.client_address[0]
         retry_after = self.app_server.auth.begin_attempt(address)
@@ -320,10 +331,38 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             },
             False,
             extra_headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; "
-                    f"SameSite=Strict; Max-Age={ttl}"
-                )
+                "Set-Cookie": self._session_cookie(token, ttl),
+            },
+        )
+
+    def _handle_pair(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+
+        token = payload.get("token")
+        if not isinstance(token, str):
+            token = ""
+
+        if not self.app_server.pairing.redeem(token):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "invalid or expired pairing link"},
+                False,
+            )
+            return
+
+        session_token, ttl, csrf_token = self.app_server.auth.create_session()
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "expires_in": ttl,
+                "csrf_token": csrf_token,
+            },
+            False,
+            extra_headers={
+                "Set-Cookie": self._session_cookie(session_token, ttl),
             },
         )
 
@@ -352,10 +391,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             {"ok": True},
             False,
             extra_headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE}=; Path=/; HttpOnly; "
-                    "SameSite=Strict; Max-Age=0"
-                )
+                "Set-Cookie": self._session_cookie("", 0),
             },
         )
     def _handle_session(self, head_only: bool) -> None:

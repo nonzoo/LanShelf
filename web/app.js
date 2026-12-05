@@ -140,7 +140,6 @@ function showLogin(message = "") {
 
 function hideLogin() {
   state.authenticated = true;
-  state.csrfToken = "";
   document.body.classList.remove("is-locked");
   els.topbar.inert = false;
   els.main.inert = false;
@@ -178,19 +177,48 @@ async function start() {
   const expired =
     new URLSearchParams(window.location.search).get("expired") === "1";
 
+  let pairingError = "";
+  let pairingAttempted = false;
+
+  const pairing = window.LanShelfPairing;
+  if (pairing) {
+    try {
+      pairingAttempted = Boolean(pairing.tokenFromLocation());
+      await pairing.consume();
+    } catch (error) {
+      if (error instanceof TypeError) {
+        pairingError = "Can't reach the server. Is it still running?";
+      } else {
+        pairingError =
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not use this QR code. Enter the PIN instead.";
+      }
+    }
+  }
+
   try {
     if (await requestSession()) {
       hideLogin();
       load(state.path, { syncUrl: true });
-    } else {
-      showLogin(expired ? "Session expired. Enter the PIN again." : "");
+      return;
     }
+
+    let message = "";
+    if (pairingError) {
+      message = pairingError;
+    } else if (pairingAttempted) {
+      message = "QR login did not complete. Enter the PIN instead.";
+    } else if (expired) {
+      message = "Session expired. Enter the PIN again.";
+    }
+    showLogin(message);
   } catch (error) {
     const message =
       error instanceof TypeError
         ? "Can't reach the server. Is it still running?"
         : "Could not check the session. Reload to try again.";
-    showLogin(message);
+    showLogin(pairingError || message);
   }
 }
 
