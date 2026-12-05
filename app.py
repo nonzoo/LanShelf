@@ -13,6 +13,11 @@ from pathlib import Path
 
 from lanshelf import __version__
 from lanshelf.auth import Auth
+from lanshelf.config import (
+    DEFAULT_MAX_TRANSFERS,
+    MAX_TRANSFERS_LIMIT,
+    Settings,
+)
 from lanshelf.server import LanShelfServer, create_server
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -118,6 +123,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(a random 6-digit PIN is generated if omitted)"
         ),
     )
+    parser.add_argument(
+        "--max-transfers",
+        type=int,
+        default=DEFAULT_MAX_TRANSFERS,
+        metavar="N",
+        help=(
+            "maximum simultaneous downloads/uploads "
+            f"(default: {DEFAULT_MAX_TRANSFERS})"
+        ),
+    )
+
+    
     args = parser.parse_args(argv)
 
     if not 0 <= args.port <= 65535:
@@ -129,7 +146,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         except ValueError as exc:
             parser.error(str(exc))
 
+    if not 1 <= args.max_transfers <= MAX_TRANSFERS_LIMIT:
+        parser.error(
+            f"--max-transfers must be between 1 and {MAX_TRANSFERS_LIMIT}"
+        )
     return args
+
 
 
 def resolve_share_root(raw: str) -> Path:
@@ -337,6 +359,7 @@ def print_banner(
     print(f"Serving: {root}")
     suffix = " (generated; use --pin to choose one)" if generated else ""
     print(f"PIN:     {pin}{suffix}")
+    print(f"Transfers: up to {server.settings.max_transfers} at a time")
     print(f"Local:   http://127.0.0.1:{port}")
 
     primary_url: str | None = None
@@ -405,9 +428,17 @@ def main(argv: list[str] | None = None) -> int:
     generated = args.pin is None
     pin = generate_pin() if generated else args.pin
     auth = Auth(pin)
+    settings = Settings(max_transfers=args.max_transfers)
 
     try:
-        server = create_server(args.bind, args.port, root, WEB_ROOT, auth)
+        server = create_server(
+            args.bind,
+            args.port,
+            root,
+            WEB_ROOT,
+            auth,
+            settings=settings,
+        )
     except OSError as exc:
         print(
             f"error: could not listen on {args.bind}:{args.port}: {exc}",

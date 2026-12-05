@@ -17,6 +17,8 @@ const state = {
   filter: "",
   sort: "name",
   authenticated: false,
+  csrfToken: "",
+  maxTransfers: 5,
 };
 
 const els = {
@@ -112,6 +114,7 @@ function clearStatus() {
 function showLogin(message = "") {
   loadToken += 1;
   state.authenticated = false;
+  state.csrfToken = "";
   state.parent = null;
   state.entries = [];
   state.filter = "";
@@ -137,6 +140,7 @@ function showLogin(message = "") {
 
 function hideLogin() {
   state.authenticated = true;
+  state.csrfToken = "";
   document.body.classList.remove("is-locked");
   els.topbar.inert = false;
   els.main.inert = false;
@@ -158,7 +162,15 @@ async function requestSession() {
   }
 
   const payload = await response.json();
-  return payload?.authenticated === true;
+
+  state.csrfToken =
+    typeof payload?.csrf_token === "string" ? payload.csrf_token : "";
+  state.maxTransfers =
+    Number.isInteger(payload?.max_transfers) && payload.max_transfers > 0
+      ? payload.max_transfers
+      : 5;
+
+  return payload?.authenticated === true;;
 }
 
 async function start() {
@@ -531,6 +543,12 @@ els.loginForm.addEventListener("submit", async (event) => {
     }
 
     if (response.ok) {
+      state.csrfToken =
+        typeof payload?.csrf_token === "string" ? payload.csrf_token : "";
+      state.maxTransfers =
+        Number.isInteger(payload?.max_transfers) && payload.max_transfers > 0
+          ? payload.max_transfers
+          : 5;
       hideLogin();
       await load(state.path, { syncUrl: true });
       if (state.authenticated) {
@@ -600,9 +618,14 @@ els.logout.addEventListener("click", async () => {
   let message = "";
 
   try {
+    const headers = { Accept: "application/json" };
+    if (state.csrfToken) {
+      headers["X-CSRF-Token"] = state.csrfToken;
+    }
+
     const response = await fetch("/api/logout", {
       method: "POST",
-      headers: { Accept: "application/json" },
+      headers,
     });
     if (!response.ok) {
       message = "The server did not confirm the lock.";

@@ -1,0 +1,139 @@
+(function (global) {
+  "use strict";
+
+  class TransferQueue {
+    constructor({ limit = 5, onChange = null } = {}) {
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new RangeError("limit must be a positive integer");
+      }
+
+      this.limit = limit;
+      this.onChange = onChange;
+      this.items = [];
+      this.activeCount = 0;
+      this._nextId = 1;
+    }
+
+    add({ label = "Transfer", run } = {}) {
+      if (typeof run !== "function") {
+        throw new TypeError("run must be a function");
+      }
+
+      const item = {
+        id: this._nextId,
+        label: String(label),
+        run,
+        state: "queued",
+        error: null,
+        controller: null,
+      };
+
+      this._nextId += 1;
+      this.items.push(item);
+      this._notify();
+      this._pump();
+      return item.id;
+    }
+
+    cancel(id) {
+      const item = this.items.find((candidate) => candidate.id === id);
+      if (!item) return false;
+
+      if (item.state === "queued") {
+        item.state = "cancelled";
+        this._notify();
+        return true;
+      }
+
+      if (item.state === "active") {
+        item.state = "cancelled";
+        item.controller?.abort();
+        this._notify();
+        return true;
+      }
+
+      return false;
+    }
+
+    retry(id) {
+      const item = this.items.find((candidate) => candidate.id === id);
+      if (
+        !item ||
+        (item.state !== "failed" && item.state !== "cancelled")
+      ) {
+        return false;
+      }
+
+      item.state = "queued";
+      item.error = null;
+      this._notify();
+      this._pump();
+      return true;
+    }
+
+    snapshot() {
+      return this.items.map(({ id, label, state, error }) => ({
+        id,
+        label,
+        state,
+        error,
+      }));
+    }
+
+    _pump() {
+      while (this.activeCount < this.limit) {
+        const next = this.items.find((item) => item.state === "queued");
+        if (!next) return;
+        this._start(next);
+      }
+    }
+
+    _start(item) {
+      item.state = "active";
+      item.error = null;
+      item.controller = new AbortController();
+      this.activeCount += 1;
+      this._notify();
+
+      Promise.resolve()
+        .then(() => item.run({ signal: item.controller.signal }))
+        .then(() => {
+          if (item.state !== "cancelled") {
+            item.state = "done";
+          }
+        })
+        .catch((error) => {
+          if (item.state === "cancelled" || error?.name === "AbortError") {
+            item.state = "cancelled";
+            return;
+          }
+
+          item.state = "failed";
+          item.error = error instanceof Error ? error.message : String(error);
+        })
+        .finally(() => {
+          item.controller = null;
+          this.activeCount -= 1;
+          this._notify();
+          this._pump();
+        });
+    }
+
+    _notify() {
+      if (typeof this.onChange !== "function") return;
+
+      try {
+        this.onChange(this.snapshot());
+      } catch (error) {
+        console.error("TransferQueue onChange failed", error);
+      }
+    }
+  }
+
+  const api = Object.freeze({ TransferQueue });
+  global.LanShelfTransfers = api;
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis);

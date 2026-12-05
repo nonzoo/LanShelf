@@ -29,6 +29,7 @@ class Auth:
         self._max_attempts = max_attempts
         self._attempt_window = attempt_window
         self._sessions: dict[str, float] = {}
+        self._csrf_tokens: dict[str, str] = {}
         self._attempts: dict[str, list[float]] = {}
         self._lock = threading.Lock()
 
@@ -66,15 +67,17 @@ class Auth:
         with self._lock:
             self._attempts.pop(address, None)
 
-    def create_session(self) -> tuple[str, int]:
+    def create_session(self) -> tuple[str, int, str]:
         token = secrets.token_urlsafe(32)
+        csrf_token = secrets.token_urlsafe(32)
         now = time.monotonic()
 
         with self._lock:
             self._prune_sessions(now)
             self._sessions[token] = now + self._session_ttl
+            self._csrf_tokens[token] = csrf_token
 
-        return token, self._session_ttl
+        return token, self._session_ttl, csrf_token
 
     def is_valid(self, token: str | None) -> bool:
         if not token:
@@ -87,14 +90,39 @@ class Auth:
                 return False
             if expiry <= now:
                 self._sessions.pop(token, None)
+                self._csrf_tokens.pop(token, None)
                 return False
             return True
+
+    def csrf_token(self, token: str | None) -> str | None:
+        if not token:
+            return None
+
+        now = time.monotonic()
+        with self._lock:
+            expiry = self._sessions.get(token)
+            if expiry is None or expiry <= now:
+                self._sessions.pop(token, None)
+                self._csrf_tokens.pop(token, None)
+                return None
+            return self._csrf_tokens.get(token)
+
+    def csrf_is_valid(
+        self, session_token: str | None, csrf_token: str | None
+    ) -> bool:
+        expected = self.csrf_token(session_token)
+        if expected is None or not csrf_token:
+            return False
+        return hmac.compare_digest(expected, csrf_token)
+
+
 
     def revoke(self, token: str | None) -> None:
         if not token:
             return
         with self._lock:
             self._sessions.pop(token, None)
+            self._csrf_tokens.pop(token, None)
 
     def _prune_sessions(self, now: float) -> None:
         expired = [
@@ -104,6 +132,8 @@ class Auth:
         ]
         for token in expired:
             self._sessions.pop(token, None)
+            self._csrf_tokens.pop(token, None)
+            
 
     def _prune_attempts(self, cutoff: float) -> None:
         stale = [

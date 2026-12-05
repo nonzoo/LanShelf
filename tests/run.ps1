@@ -1,0 +1,15 @@
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path -Parent $PSScriptRoot)
+
+py -3.14 -m py_compile `
+    app.py `
+    lanshelf\auth.py `
+    lanshelf\config.py `
+    lanshelf\handler.py `
+    lanshelf\server.py `
+    lanshelf\transfers.py
+
+node --check web\app.js
+node --check web\transfers.js
+py -3.14 -m unittest discover -s tests -v
+node --test tests\transfers.test.cjs

@@ -22,6 +22,9 @@ from lanshelf.files import (
     parent_of,
     resolve_file,
 )
+from lanshelf.transfers import TransferLimitExceeded
+
+
 
 if TYPE_CHECKING:
     from .server import LanShelfServer
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
 STATIC_ROUTES = {
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/transfers.js": ("transfers.js", "text/javascript; charset=utf-8"),
 }
 
 CSP = (
@@ -160,7 +164,13 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         if path == "/health":
             self._send_json(
                 HTTPStatus.OK,
-                {"status": "ok", "service": "lanshelf", "version": __version__},
+                {
+                    "status": "ok",
+                    "service": "lanshelf",
+                    "version": __version__,
+                    "max_transfers": self.app_server.settings.max_transfers,
+                    "active_transfers": self.app_server.transfers.active,
+                },
                 head_only,
             )
             return
@@ -244,7 +254,16 @@ class LanShelfHandler(BaseHTTPRequestHandler):
     def _request_is_allowed(self) -> bool:
         """Central authentication choke point for every data route."""
         return self.app_server.auth.is_valid(self._session_token())
+    
+    
+    def _csrf_is_valid(self) -> bool:
+        """Check the write-request token against the current session."""
+        return self.app_server.auth.csrf_is_valid(
+            self._session_token(),
+            self.headers.get("X-CSRF-Token"),
+        )
 
+    
     def _session_token(self) -> str | None:
         header = self.headers.get("Cookie")
         if not header:
@@ -291,10 +310,14 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             return
 
         self.app_server.auth.clear_attempts(address)
-        token, ttl = self.app_server.auth.create_session()
+        token, ttl, csrf_token = self.app_server.auth.create_session()
         self._send_json(
             HTTPStatus.OK,
-            {"ok": True, "expires_in": ttl},
+            {
+                "ok": True,
+                "expires_in": ttl,
+                "csrf_token": csrf_token,
+            },
             False,
             extra_headers={
                 "Set-Cookie": (
@@ -306,6 +329,23 @@ class LanShelfHandler(BaseHTTPRequestHandler):
 
     def _handle_logout(self) -> None:
         self.close_connection = True
+
+        if not self._request_is_allowed():
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "authentication required"},
+                False,
+            )
+            return
+
+        if not self._csrf_is_valid():
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "invalid CSRF token"},
+                False,
+            )
+            return
+
         self.app_server.auth.revoke(self._session_token())
         self._send_json(
             HTTPStatus.OK,
@@ -318,13 +358,21 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 )
             },
         )
-
     def _handle_session(self, head_only: bool) -> None:
-        self._send_json(
-            HTTPStatus.OK,
-            {"authenticated": self._request_is_allowed()},
-            head_only,
-        )
+        session = self._session_token()
+        authenticated = self.app_server.auth.is_valid(session)
+        payload = {
+            "authenticated": authenticated,
+            "max_transfers": self.app_server.settings.max_transfers,
+        }
+
+        if authenticated:
+            csrf_token = self.app_server.auth.csrf_token(session)
+            if csrf_token is not None:
+                payload["csrf_token"] = csrf_token
+
+        self._send_json(HTTPStatus.OK, payload, head_only)
+
 
     def _read_json_body(self) -> dict | None:
         if self.headers.get("Transfer-Encoding"):
@@ -602,6 +650,45 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         )
 
     def _send_file(
+        self,
+        target: Path,
+        *,
+        force_download: bool,
+        back_path: str,
+        head_only: bool,
+    ) -> None:
+        # Inline media stays unrestricted. Explicit downloads use the
+        # shared limiter that uploads will also use in a later step.
+        if head_only or not force_download:
+            self._send_file_body(
+                target,
+                force_download=force_download,
+                back_path=back_path,
+                head_only=head_only,
+            )
+            return
+
+        try:
+            with self.app_server.transfers.slot():
+                self._send_file_body(
+                    target,
+                    force_download=force_download,
+                    back_path=back_path,
+                    head_only=head_only,
+                )
+        except TransferLimitExceeded:
+            self._send_error_page(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                "Too many transfers",
+                (
+                    f"{self.app_server.settings.max_transfers} transfers "
+                    "are already running. Try again in a moment."
+                ),
+                back_path,
+                head_only,
+            )
+
+    def _send_file_body(
         self,
         target: Path,
         *,

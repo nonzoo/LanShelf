@@ -4,7 +4,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .auth import Auth
+from .config import Settings
 from .handler import LanShelfHandler
+from .transfers import TransferLimiter
 
 
 class LanShelfServer(ThreadingHTTPServer):
@@ -19,10 +21,13 @@ class LanShelfServer(ThreadingHTTPServer):
         root: Path,
         web_root: Path,
         auth: Auth,
+        settings: Settings | None = None,
     ) -> None:
         self.root = root
         self.web_root = web_root
         self.auth = auth
+        self.settings = settings or Settings()
+        self.transfers = TransferLimiter(self.settings.max_transfers)
         super().__init__(address, LanShelfHandler)
 
 
@@ -32,5 +37,7 @@ def create_server(
     root: Path,
     web_root: Path,
     auth: Auth,
+    *,
+    settings: Settings | None = None,
 ) -> LanShelfServer:
-    return LanShelfServer((host, port), root, web_root, auth)
+    return LanShelfServer((host, port), root, web_root, auth, settings)
