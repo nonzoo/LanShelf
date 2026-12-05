@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/transfers.js" defer></script>
   <script src="/static/upload.js" defer></script>
+  <script src="/static/downloads.js" defer></script>
   <script src="/static/pairing.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
@@ -47,6 +48,21 @@
     </div>
 
     <div id="status" class="notice" role="status" hidden></div>
+
+    <div id="selection" class="selection" role="group"
+         aria-label="Selected files" hidden>
+      <span id="selection-count" class="selection-count"
+            aria-live="polite"></span>
+      <div class="selection-actions">
+        <button id="selection-all" type="button">Select all</button>
+        <button id="selection-clear" type="button">Clear</button>
+        <button id="selection-download" class="primary" type="button"
+                title="Download the selected files as a zip">
+          Download ZIP
+        </button>
+      </div>
+    </div>
+
     <ul id="entries" class="entries"></ul>
     <p id="empty" class="empty" hidden>This folder is empty.</p>
 
@@ -55,7 +71,8 @@
     </noscript>
 
     <footer class="footnote">
-      Tap a file to open it. Use ↓ to download, 🔗 to copy a link, or ⬆ to upload.
+      Tap a file to open it. Select files to download a zip, use ↓ for one
+      file, 🔗 to copy a link, or ⬆ to upload.
     </footer>
   </main>
 
@@ -68,11 +85,11 @@
     </div>
   </div>
 
-  <section id="transfers" class="transfers" aria-label="Upload queue" hidden>
+  <section id="transfers" class="transfers" aria-label="Transfer queue" hidden>
     <div class="transfers-head">
       <button id="transfers-toggle" class="transfers-title" type="button"
               aria-expanded="true">
-        <span>Uploads</span>
+        <span>Transfers</span>
         <span id="transfers-summary" class="transfers-summary"></span>
       </button>
       <button id="transfers-clear" class="transfers-clear" type="button" hidden>

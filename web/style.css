@@ -138,6 +138,7 @@ button { cursor: pointer; }
 .entry-main:focus-visible,
 .entry-copy:focus-visible,
 .entry-download:focus-visible,
+.entry-check input:focus-visible,
 .search input:focus-visible,
 select:focus-visible,
 #pin:focus-visible,
@@ -146,6 +147,7 @@ select:focus-visible,
 .transfers-title:focus-visible,
 .transfers-clear:focus-visible,
 .transfer-actions button:focus-visible,
+.selection-actions button:focus-visible,
 .modal-actions button:focus-visible,
 .modal-check input:focus-visible {
   outline: 2px solid var(--accent);
@@ -268,6 +270,54 @@ select {
   color: var(--warning);
 }
 
+.selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.selection-count {
+  flex: 1 1 auto;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.selection-actions {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.selection-actions button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.selection-actions button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.selection-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .entries {
   list-style: none;
   margin: 0;
@@ -286,6 +336,28 @@ select {
 }
 
 .entry + .entry { border-top: 1px solid var(--border); }
+
+.entry.is-selected .entry-main { background: var(--surface-2); }
+
+.entry-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  border-right: 1px solid var(--border);
+}
+
+.entry-check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.entry-check-empty {
+  background: transparent;
+}
 
 .entry-main {
   display: flex;
@@ -529,6 +601,13 @@ body.has-transfers.is-transfers-collapsed {
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+}
+
+.transfer-dir {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1;
 }
 
 .transfer-name {

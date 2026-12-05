@@ -183,3 +183,31 @@ test("failed transfers can be retried", async () => {
   assert.equal(queue.snapshot()[0].state, "done");
   assert.equal(attempts, 2);
 });
+
+test("subscribers receive changes until they unsubscribe", async () => {
+  const countsA = [];
+  const countsB = [];
+  const queue = new TransferQueue({ limit: 1 });
+  const unsubscribe = queue.subscribe((items) =>
+    countsA.push(items.length),
+  );
+  queue.subscribe((items) => countsB.push(items.length));
+
+  queue.add({ run: () => Promise.resolve() });
+  await settle();
+
+  assert.ok(countsA.length > 0);
+  assert.equal(countsA.length, countsB.length);
+
+  unsubscribe();
+  const before = countsA.length;
+  queue.add({ run: () => Promise.resolve() });
+  await settle();
+
+  assert.equal(countsA.length, before);
+  assert.ok(countsB.length > before);
+  assert.deepEqual(
+    queue.snapshot().map((item) => item.state),
+    ["done", "done"],
+  );
+});

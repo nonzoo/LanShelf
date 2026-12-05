@@ -16,6 +16,7 @@ const state = {
   entries: [],
   filter: "",
   sort: "name",
+  selection: new Set(),
   authenticated: false,
   csrfToken: "",
   maxTransfers: 5,
@@ -44,6 +45,11 @@ const els = {
   transfersSummary: document.getElementById("transfers-summary"),
   transfersClear: document.getElementById("transfers-clear"),
   overallBar: document.getElementById("overall-bar"),
+  selection: document.getElementById("selection"),
+  selectionCount: document.getElementById("selection-count"),
+  selectionAll: document.getElementById("selection-all"),
+  selectionClear: document.getElementById("selection-clear"),
+  selectionDownload: document.getElementById("selection-download"),
   dropzone: document.getElementById("dropzone"),
   dropFolder: document.getElementById("drop-folder"),
   conflict: document.getElementById("conflict"),
@@ -66,10 +72,15 @@ let dragDepth = 0;
 let conflictResolve = null;
 let conflictApplyAll = "";
 
+const transferQueue =
+  window.LanShelfTransfers && window.LanShelfTransfers.TransferQueue
+    ? new window.LanShelfTransfers.TransferQueue({ limit: 5 })
+    : null;
+
 const uploadManager =
-  window.LanShelfUpload && window.LanShelfTransfers
+  window.LanShelfUpload && transferQueue
     ? new window.LanShelfUpload.UploadManager({
-        limit: 5,
+        queue: transferQueue,
         getCsrfToken: () => state.csrfToken,
         refreshSession: async () => {
           await requestSession();
@@ -81,6 +92,23 @@ const uploadManager =
         },
         onChange: () => scheduleTransferRender(),
         onFinished: (record) => scheduleFolderRefresh(record),
+      })
+    : null;
+
+const downloadManager =
+  window.LanShelfDownload && transferQueue
+    ? new window.LanShelfDownload.DownloadManager({
+        queue: transferQueue,
+        getCsrfToken: () => state.csrfToken,
+        refreshSession: async () => {
+          await requestSession();
+        },
+        onAuthRequired: () => {
+          if (state.authenticated) {
+            showLogin("Session expired. Enter the PIN again.");
+          }
+        },
+        onChange: () => scheduleTransferRender(),
       })
     : null;
 
@@ -159,16 +187,19 @@ function showLogin(message = "") {
   state.parent = null;
   state.entries = [];
   state.filter = "";
+  state.selection.clear();
   els.filter.value = "";
   els.back.hidden = true;
   els.list.replaceChildren();
   els.list.removeAttribute("aria-busy");
   els.breadcrumbs.replaceChildren();
   els.empty.hidden = true;
+  els.selection.hidden = true;
   document.title = "LanShelf";
   clearStatus();
 
   if (uploadManager) uploadManager.pauseAll();
+  if (downloadManager) downloadManager.cancelAll();
   closeConflict();
   hideDropzone();
   syncUploadControls();
@@ -197,6 +228,7 @@ function hideLogin() {
   syncUploadControls();
 
   if (uploadManager) uploadManager.retryAuthFailures();
+  if (downloadManager) downloadManager.retryAuthFailures();
 }
 
 async function requestSession() {
@@ -220,6 +252,7 @@ async function requestSession() {
   state.uploadsEnabled = payload?.uploads_enabled !== false;
 
   if (uploadManager) uploadManager.setLimit(state.maxTransfers);
+  if (downloadManager) downloadManager.setLimit(state.maxTransfers);
 
   return payload?.authenticated === true;
 }
@@ -319,7 +352,17 @@ async function load(path, { push = false, syncUrl = true } = {}) {
 
     if (pathChanged) {
       state.filter = "";
+      state.selection.clear();
       els.filter.value = "";
+    } else {
+      const files = new Set(
+        state.entries
+          .filter((entry) => entry.type === "file")
+          .map((entry) => entry.path),
+      );
+      for (const selected of state.selection) {
+        if (!files.has(selected)) state.selection.delete(selected);
+      }
     }
 
     if (syncUrl) {
@@ -443,11 +486,126 @@ function renderEntries() {
   } else {
     els.empty.textContent = "This folder is empty.";
   }
+
+  syncSelection();
+}
+
+function selectedEntries() {
+  if (state.selection.size === 0) return [];
+
+  return state.entries.filter(
+    (entry) =>
+      entry.type === "file" && state.selection.has(entry.path),
+  );
+}
+
+function syncSelection() {
+  const count = selectedEntries().length;
+  els.selectionCount.textContent =
+    count === 1 ? "1 file selected" : `${count} files selected`;
+  els.selection.hidden = !state.authenticated || count === 0;
+
+  const files = visibleEntries().filter((entry) => entry.type === "file");
+  const allSelected =
+    files.length > 0 &&
+    files.every((entry) => state.selection.has(entry.path));
+
+  els.selectionAll.textContent = allSelected ? "Select none" : "Select all";
+  els.selectionAll.disabled = files.length === 0;
+  els.selectionDownload.disabled = count === 0 || !downloadManager;
+}
+
+function clearSelection() {
+  if (state.selection.size === 0) {
+    syncSelection();
+    return;
+  }
+
+  state.selection.clear();
+  renderEntries();
+}
+
+function selectAllVisible() {
+  const files = visibleEntries().filter((entry) => entry.type === "file");
+  const allSelected =
+    files.length > 0 &&
+    files.every((entry) => state.selection.has(entry.path));
+
+  if (allSelected) {
+    state.selection.clear();
+  } else {
+    for (const entry of files) state.selection.add(entry.path);
+  }
+
+  renderEntries();
+}
+
+function downloadSelection() {
+  if (!downloadManager) {
+    setStatus(
+      "Downloads are not available. Reload the page.",
+      "error",
+    );
+    return;
+  }
+
+  const selected = selectedEntries();
+  if (selected.length === 0) return;
+
+  try {
+    downloadManager.enqueueZip({
+      paths: selected.map((entry) => entry.path),
+      folder: state.path,
+    });
+  } catch (error) {
+    setStatus(
+      error instanceof Error
+        ? error.message
+        : "Could not start the download.",
+      "error",
+    );
+    return;
+  }
+
+  state.transfersCollapsed = false;
+  clearSelection();
+  renderTransfers();
 }
 
 function renderEntry(entry) {
   const item = document.createElement("li");
   item.className = "entry";
+  item.classList.toggle(
+    "is-selected",
+    entry.type === "file" && state.selection.has(entry.path),
+  );
+
+  if (entry.type === "file") {
+    const select = document.createElement("label");
+    select.className = "entry-check";
+
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = state.selection.has(entry.path);
+    box.setAttribute("aria-label", `Select ${entry.name}`);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        state.selection.add(entry.path);
+      } else {
+        state.selection.delete(entry.path);
+      }
+      item.classList.toggle("is-selected", box.checked);
+      syncSelection();
+    });
+
+    select.append(box);
+    item.append(select);
+  } else {
+    const spacer = document.createElement("span");
+    spacer.className = "entry-check entry-check-empty";
+    spacer.setAttribute("aria-hidden", "true");
+    item.append(spacer);
+  }
 
   const main = document.createElement(entry.type === "dir" ? "button" : "a");
   main.className = "entry-main";
@@ -667,8 +825,32 @@ function scheduleTransferRender() {
   }, 120);
 }
 
+function transferItems() {
+  const items = [];
+
+  if (uploadManager) {
+    for (const item of uploadManager.snapshot()) {
+      items.push({ ...item, direction: "up" });
+    }
+  }
+
+  if (downloadManager) {
+    for (const item of downloadManager.snapshot()) {
+      items.push({ ...item, direction: "down" });
+    }
+  }
+
+  items.sort((a, b) => {
+    const left = typeof a.queueId === "number" ? a.queueId : 0;
+    const right = typeof b.queueId === "number" ? b.queueId : 0;
+    return left - right;
+  });
+
+  return items;
+}
+
 function renderTransfers() {
-  if (!uploadManager || !state.authenticated) {
+  if ((!uploadManager && !downloadManager) || !state.authenticated) {
     els.transfers.hidden = true;
     els.transferList.replaceChildren();
     document.body.classList.remove(
@@ -678,7 +860,7 @@ function renderTransfers() {
     return;
   }
 
-  const items = uploadManager.snapshot();
+  const items = transferItems();
   const hasItems = items.length > 0;
 
   els.transfers.hidden = !hasItems;
@@ -805,6 +987,11 @@ function renderTransfer(item) {
   const top = document.createElement("div");
   top.className = "transfer-top";
 
+  const direction = document.createElement("span");
+  direction.className = "transfer-dir";
+  direction.setAttribute("aria-hidden", "true");
+  direction.textContent = item.direction === "down" ? "↓" : "↑";
+
   const name = document.createElement("span");
   name.className = "transfer-name";
   name.textContent = item.originalName;
@@ -814,7 +1001,7 @@ function renderTransfer(item) {
   percent.className = "transfer-percent";
   percent.textContent = `${Math.round(item.percent * 100)}%`;
 
-  top.append(name, percent);
+  top.append(direction, name, percent);
 
   const bar = document.createElement("div");
   bar.className = "transfer-bar";
@@ -839,12 +1026,24 @@ function renderTransfer(item) {
     actions.append(button);
   };
 
-  if (item.state === "active" || item.state === "queued") {
-    addAction("Pause", () => uploadManager?.pause(item.queueId));
-    addAction("Cancel", () => uploadManager?.cancel(item.queueId));
+  const manager =
+    item.direction === "down" ? downloadManager : uploadManager;
+
+  if (item.direction === "down") {
+    if (item.state === "active" || item.state === "queued") {
+      addAction("Cancel", () => manager?.cancel(item.queueId));
+    } else if (item.state === "failed") {
+      addAction("Retry", () => manager?.retry(item.queueId), true);
+      addAction("Remove", () => manager?.remove(item.queueId));
+    } else if (item.state === "done" || item.state === "cancelled") {
+      addAction("Remove", () => manager?.remove(item.queueId));
+    }
+  } else if (item.state === "active" || item.state === "queued") {
+    addAction("Pause", () => manager?.pause(item.queueId));
+    addAction("Cancel", () => manager?.cancel(item.queueId));
   } else if (item.state === "paused") {
-    addAction("Resume", () => uploadManager?.resume(item.queueId), true);
-    addAction("Cancel", () => uploadManager?.cancel(item.queueId));
+    addAction("Resume", () => manager?.resume(item.queueId), true);
+    addAction("Cancel", () => manager?.cancel(item.queueId));
   } else if (item.state === "needs-file") {
     addAction(
       "Resume",
@@ -856,13 +1055,13 @@ function renderTransfer(item) {
       () => uploadManager?.discardPending(item.uploadId),
     );
   } else if (item.state === "failed") {
-    addAction("Retry", () => uploadManager?.retry(item.queueId), true);
-    addAction("Remove", () => uploadManager?.remove(item.queueId));
+    addAction("Retry", () => manager?.retry(item.queueId), true);
+    addAction("Remove", () => manager?.remove(item.queueId));
   } else if (
     item.state === "done" ||
     item.state === "cancelled"
   ) {
-    addAction("Remove", () => uploadManager?.remove(item.queueId));
+    addAction("Remove", () => manager?.remove(item.queueId));
   }
 
   row.append(top, bar, meta);
@@ -902,7 +1101,17 @@ function fillTransferMeta(meta, item) {
     addMeta(item.error || "Upload failed.", "transfer-error");
     if (item.authRequired) addMeta("Unlock again to continue.");
   } else if (item.state === "done") {
-    addMeta(`Uploaded ${formatSize(item.size)}.`);
+    if (item.direction === "down") {
+      addMeta(
+        item.fileCount === 1
+          ? `Downloaded ${formatSize(item.size)}.`
+          : `Downloaded ${item.fileCount} files ` +
+            `(${formatSize(item.size)}).`,
+      );
+    } else {
+      addMeta(`Uploaded ${formatSize(item.size)}.`);
+    }
+
     if (item.name !== item.originalName) {
       addMeta(`Saved as ${item.name}.`);
     }
@@ -911,7 +1120,10 @@ function fillTransferMeta(meta, item) {
   }
 
   if (item.folder !== state.path && item.state !== "done") {
-    addMeta(`to ${item.folder === "/" ? "home" : item.folder}`);
+    addMeta(
+      `${item.direction === "down" ? "from" : "to"} ` +
+        `${item.folder === "/" ? "home" : item.folder}`,
+    );
   }
 }
 
@@ -1061,6 +1273,9 @@ async function onFileInputChange() {
 
 els.upload.addEventListener("click", () => openFilePicker("upload"));
 els.fileInput.addEventListener("change", onFileInputChange);
+els.selectionAll.addEventListener("click", selectAllVisible);
+els.selectionClear.addEventListener("click", clearSelection);
+els.selectionDownload.addEventListener("click", downloadSelection);
 
 els.transfersToggle.addEventListener("click", () => {
   state.transfersCollapsed = !state.transfersCollapsed;
@@ -1069,6 +1284,7 @@ els.transfersToggle.addEventListener("click", () => {
 
 els.transfersClear.addEventListener("click", () => {
   uploadManager?.clearFinished();
+  downloadManager?.clearFinished();
   renderTransfers();
 });
 
@@ -1189,6 +1405,7 @@ els.loginForm.addEventListener("submit", async (event) => {
           : 5;
       state.uploadsEnabled = payload?.uploads_enabled !== false;
       if (uploadManager) uploadManager.setLimit(state.maxTransfers);
+      if (downloadManager) downloadManager.setLimit(state.maxTransfers);
       hideLogin();
       await restoreUploads();
       await load(state.path, { syncUrl: true });

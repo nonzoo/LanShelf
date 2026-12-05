@@ -77,7 +77,12 @@
           limit,
           onChange: () => this._syncQueue(),
         });
-      this.queue.onChange = () => this._syncQueue();
+
+      if (typeof this.queue.subscribe === "function") {
+        this.queue.subscribe(() => this._syncQueue());
+      } else {
+        this.queue.onChange = () => this._syncQueue();
+      }
 
       this.fetchImpl =
         fetchImpl ||

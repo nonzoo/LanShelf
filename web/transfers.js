@@ -12,6 +12,22 @@
       this.items = [];
       this.activeCount = 0;
       this._nextId = 1;
+      this._listeners = new Set();
+
+      if (typeof onChange === "function") {
+        this._listeners.add(onChange);
+      }
+    }
+
+    subscribe(listener) {
+      if (typeof listener !== "function") {
+        throw new TypeError("listener must be a function");
+      }
+
+      this._listeners.add(listener);
+      return () => {
+        this._listeners.delete(listener);
+      };
     }
 
     add({ label = "Transfer", run } = {}) {
@@ -165,12 +181,18 @@
     }
 
     _notify() {
-      if (typeof this.onChange !== "function") return;
+      const snapshot = this.snapshot();
+      const listeners = new Set(this._listeners);
+      if (typeof this.onChange === "function") {
+        listeners.add(this.onChange);
+      }
 
-      try {
-        this.onChange(this.snapshot());
-      } catch (error) {
-        console.error("TransferQueue onChange failed", error);
+      for (const listener of listeners) {
+        try {
+          listener(snapshot);
+        } catch (error) {
+          console.error("TransferQueue listener failed", error);
+        }
       }
     }
   }

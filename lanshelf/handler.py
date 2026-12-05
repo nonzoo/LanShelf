@@ -12,6 +12,12 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from lanshelf import __version__
+from lanshelf.archives import (
+    ZipRequestError,
+    resolve_zip_entries,
+    safe_zip_name,
+    write_zip,
+)
 from lanshelf.auth import SESSION_COOKIE
 from lanshelf.files import (
     InvalidPathError,
@@ -35,6 +41,7 @@ STATIC_ROUTES = {
     "/static/pairing.js": ("pairing.js", "text/javascript; charset=utf-8"),
     "/static/transfers.js": ("transfers.js", "text/javascript; charset=utf-8"),
     "/static/upload.js": ("upload.js", "text/javascript; charset=utf-8"),
+    "/static/downloads.js": ("downloads.js", "text/javascript; charset=utf-8"),
 }
 
 CSP = (
@@ -51,6 +58,7 @@ CSP = (
 
 CHUNK_SIZE = 256 * 1024
 MAX_LOGIN_BODY = 4 * 1024
+MAX_ZIP_BODY = 1024 * 1024
 
 
 class RangeNotSatisfiable(ValueError):
@@ -163,6 +171,10 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             self._handle_logout()
             return
 
+        if parsed.path == "/api/zip":
+            self._handle_zip()
+            return
+
         if parsed.path.startswith("/api/uploads/"):
             self._handle_upload_post(parsed)
             return
@@ -251,6 +263,15 @@ class LanShelfHandler(BaseHTTPRequestHandler):
 
         if path == "/api/list":
             self._handle_list(parsed.query, head_only)
+            return
+
+        if path == "/api/zip":
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {"error": "method not allowed"},
+                head_only,
+                extra_headers={"Allow": "POST"},
+            )
             return
 
         if path.startswith("/api/uploads/"):
@@ -436,7 +457,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, payload, head_only)
 
 
-    def _read_json_body(self) -> dict | None:
+    def _read_json_body(self, *, max_bytes: int = MAX_LOGIN_BODY) -> dict | None:
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             self._send_json(
@@ -461,7 +482,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             )
             return None
 
-        if length > MAX_LOGIN_BODY:
+        if length > max_bytes:
             self.close_connection = True
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -518,7 +539,79 @@ class LanShelfHandler(BaseHTTPRequestHandler):
 
         return payload
 
-    
+    def _handle_zip(self) -> None:
+        if not self._request_is_allowed():
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "authentication required"},
+                False,
+            )
+            return
+
+        if not self._csrf_is_valid():
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "invalid CSRF token"},
+                False,
+            )
+            return
+
+        payload = self._read_json_body(max_bytes=MAX_ZIP_BODY)
+        if payload is None:
+            return
+
+        try:
+            entries, total = resolve_zip_entries(
+                self.app_server.root,
+                payload.get("paths"),
+            )
+        except ZipRequestError as exc:
+            self._send_json(exc.status, {"error": exc.message}, False)
+            return
+
+        archive_name = safe_zip_name(payload.get("folder"))
+
+        try:
+            with self.app_server.transfers.slot():
+                self._send_zip(entries, total, archive_name)
+        except TransferLimitExceeded:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "too many transfers"},
+                False,
+                extra_headers={"Retry-After": "2"},
+            )
+
+    def _send_zip(
+        self,
+        entries: list[tuple[Path, str]],
+        total: int,
+        archive_name: str,
+    ) -> None:
+        # The archive has no known length, so the response ends when the
+        # connection closes. This also keeps the whole zip out of memory.
+        self.close_connection = True
+
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header(
+                "Content-Disposition",
+                content_disposition(archive_name, inline=False),
+            )
+            self.send_header("X-LanShelf-Total", str(total))
+            self.send_header("X-LanShelf-Entries", str(len(entries)))
+            self.send_header("Connection", "close")
+            self._send_common_headers()
+            self.end_headers()
+            write_zip(entries, self.wfile)
+        except ConnectionError:
+            pass
+        except OSError:
+            self.log_error("zip download failed")
+
     def _handle_upload_post(self, parsed) -> None:
         if not self._request_is_allowed():
             self.close_connection = True
@@ -912,7 +1005,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         head_only: bool,
     ) -> None:
         # Inline media stays unrestricted. Explicit downloads use the
-        # shared limiter that uploads will also use in a later step.
+        # shared limiter that uploads and zip downloads also use.
         if head_only or not force_download:
             self._send_file_body(
                 target,
