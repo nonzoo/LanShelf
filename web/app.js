@@ -19,6 +19,8 @@ const state = {
   authenticated: false,
   csrfToken: "",
   maxTransfers: 5,
+  uploadsEnabled: true,
+  transfersCollapsed: false,
 };
 
 const els = {
@@ -32,8 +34,24 @@ const els = {
   filter: document.getElementById("filter"),
   sort: document.getElementById("sort"),
   back: document.getElementById("back"),
+  upload: document.getElementById("upload"),
+  fileInput: document.getElementById("file-input"),
   refresh: document.getElementById("refresh"),
   logout: document.getElementById("logout"),
+  transfers: document.getElementById("transfers"),
+  transferList: document.getElementById("transfer-list"),
+  transfersToggle: document.getElementById("transfers-toggle"),
+  transfersSummary: document.getElementById("transfers-summary"),
+  transfersClear: document.getElementById("transfers-clear"),
+  overallBar: document.getElementById("overall-bar"),
+  dropzone: document.getElementById("dropzone"),
+  dropFolder: document.getElementById("drop-folder"),
+  conflict: document.getElementById("conflict"),
+  conflictMessage: document.getElementById("conflict-message"),
+  conflictAll: document.getElementById("conflict-all"),
+  conflictReplace: document.getElementById("conflict-replace"),
+  conflictKeep: document.getElementById("conflict-keep"),
+  conflictSkip: document.getElementById("conflict-skip"),
   login: document.getElementById("login"),
   loginForm: document.getElementById("login-form"),
   loginError: document.getElementById("login-error"),
@@ -42,6 +60,29 @@ const els = {
 };
 
 let loadToken = 0;
+let transferRenderTimer = 0;
+let folderRefreshTimer = 0;
+let dragDepth = 0;
+let conflictResolve = null;
+let conflictApplyAll = "";
+
+const uploadManager =
+  window.LanShelfUpload && window.LanShelfTransfers
+    ? new window.LanShelfUpload.UploadManager({
+        limit: 5,
+        getCsrfToken: () => state.csrfToken,
+        refreshSession: async () => {
+          await requestSession();
+        },
+        onAuthRequired: () => {
+          if (state.authenticated) {
+            showLogin("Session expired. Enter the PIN again.");
+          }
+        },
+        onChange: () => scheduleTransferRender(),
+        onFinished: (record) => scheduleFolderRefresh(record),
+      })
+    : null;
 
 function pathFromUrl() {
   const params = new URLSearchParams(window.location.search);
@@ -127,6 +168,11 @@ function showLogin(message = "") {
   document.title = "LanShelf";
   clearStatus();
 
+  if (uploadManager) uploadManager.pauseAll();
+  closeConflict();
+  hideDropzone();
+  syncUploadControls();
+
   document.body.classList.add("is-locked");
   els.topbar.inert = true;
   els.main.inert = true;
@@ -148,6 +194,9 @@ function hideLogin() {
   els.loginError.textContent = "";
   els.loginError.hidden = true;
   els.pin.value = "";
+  syncUploadControls();
+
+  if (uploadManager) uploadManager.retryAuthFailures();
 }
 
 async function requestSession() {
@@ -168,8 +217,11 @@ async function requestSession() {
     Number.isInteger(payload?.max_transfers) && payload.max_transfers > 0
       ? payload.max_transfers
       : 5;
+  state.uploadsEnabled = payload?.uploads_enabled !== false;
 
-  return payload?.authenticated === true;;
+  if (uploadManager) uploadManager.setLimit(state.maxTransfers);
+
+  return payload?.authenticated === true;
 }
 
 async function start() {
@@ -200,6 +252,7 @@ async function start() {
   try {
     if (await requestSession()) {
       hideLogin();
+      await restoreUploads();
       load(state.path, { syncUrl: true });
       return;
     }
@@ -544,6 +597,563 @@ function updateBackButton() {
   els.back.hidden = !state.parent;
 }
 
+function formatSpeed(bytesPerSecond) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond < 1) return "";
+  return `${formatSize(bytesPerSecond)}/s`;
+}
+
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+
+  if (seconds < 1) return "less than a second left";
+  if (seconds < 60) return `${Math.ceil(seconds)}s left`;
+
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m ${Math.round(seconds % 60)}s left`;
+  }
+
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m left`;
+}
+
+function syncUploadControls() {
+  const canUpload =
+    state.authenticated && state.uploadsEnabled && Boolean(uploadManager);
+
+  els.upload.hidden = !canUpload;
+  if (!canUpload) hideDropzone();
+  renderTransfers();
+}
+
+function showDropzone() {
+  els.dropFolder.textContent =
+    state.path === "/" ? "this folder" : state.path;
+  els.dropzone.hidden = false;
+}
+
+function hideDropzone() {
+  dragDepth = 0;
+  els.dropzone.hidden = true;
+}
+
+async function restoreUploads() {
+  if (!uploadManager || !state.authenticated) return;
+
+  try {
+    await uploadManager.restore();
+  } catch (error) {
+    console.error("Could not restore uploads", error);
+  }
+}
+
+function scheduleFolderRefresh(record) {
+  if (!state.authenticated || record.folder !== state.path) return;
+
+  window.clearTimeout(folderRefreshTimer);
+  folderRefreshTimer = window.setTimeout(() => {
+    if (state.authenticated && record.folder === state.path) {
+      load(state.path, { syncUrl: false });
+    }
+  }, 150);
+}
+
+function scheduleTransferRender() {
+  if (transferRenderTimer) return;
+
+  transferRenderTimer = window.setTimeout(() => {
+    transferRenderTimer = 0;
+    renderTransfers();
+  }, 120);
+}
+
+function renderTransfers() {
+  if (!uploadManager || !state.authenticated) {
+    els.transfers.hidden = true;
+    els.transferList.replaceChildren();
+    document.body.classList.remove(
+      "has-transfers",
+      "is-transfers-collapsed",
+    );
+    return;
+  }
+
+  const items = uploadManager.snapshot();
+  const hasItems = items.length > 0;
+
+  els.transfers.hidden = !hasItems;
+  els.transfers.classList.toggle(
+    "is-collapsed",
+    state.transfersCollapsed,
+  );
+  els.transfersToggle.setAttribute(
+    "aria-expanded",
+    String(!state.transfersCollapsed),
+  );
+  document.body.classList.toggle("has-transfers", hasItems);
+  document.body.classList.toggle(
+    "is-transfers-collapsed",
+    hasItems && state.transfersCollapsed,
+  );
+
+  if (!hasItems) {
+    els.transferList.replaceChildren();
+    els.transfersSummary.textContent = "";
+    els.transfersClear.hidden = true;
+    els.overallBar.style.width = "0%";
+    return;
+  }
+
+  const counts = {
+    active: 0,
+    queued: 0,
+    paused: 0,
+    pending: 0,
+    failed: 0,
+    done: 0,
+    cancelled: 0,
+  };
+  let totalSize = 0;
+  let totalOffset = 0;
+
+  for (const item of items) {
+    if (item.pending) counts.pending += 1;
+    else if (counts[item.state] !== undefined) counts[item.state] += 1;
+
+    if (item.state !== "cancelled") {
+      totalSize += item.size;
+      totalOffset += item.offset;
+    }
+  }
+
+  const finished = counts.done + counts.cancelled;
+  const percent =
+    totalSize > 0
+      ? totalOffset / totalSize
+      : items.length > 0
+        ? counts.done / items.length
+        : 0;
+
+  els.overallBar.style.width = `${Math.round(percent * 100)}%`;
+
+  const summary = [];
+  if (counts.active) summary.push(`${counts.active} active`);
+  if (counts.queued) summary.push(`${counts.queued} waiting`);
+  if (counts.paused) summary.push(`${counts.paused} paused`);
+  if (counts.pending) summary.push(`${counts.pending} to resume`);
+  if (counts.failed) summary.push(`${counts.failed} failed`);
+  if (counts.done) summary.push(`${counts.done} done`);
+  if (counts.cancelled) summary.push(`${counts.cancelled} cancelled`);
+
+  els.transfersSummary.textContent = summary.join(" · ");
+  els.transfersClear.hidden = finished === 0;
+
+  const scrollTop = els.transferList.scrollTop;
+  const existing = new Map();
+
+  for (const child of [...els.transferList.children]) {
+    existing.set(child.dataset.key, child);
+  }
+
+  const desired = [];
+
+  for (const item of items) {
+    const key = String(item.key);
+    let row = existing.get(key);
+
+    if (!row || row.dataset.state !== item.state) {
+      const replacement = renderTransfer(item);
+      if (row) row.replaceWith(replacement);
+      row = replacement;
+    } else {
+      updateTransferRow(row, item);
+    }
+
+    existing.delete(key);
+    desired.push(row);
+  }
+
+  for (const stale of existing.values()) {
+    stale.remove();
+  }
+
+  desired.forEach((row, index) => {
+    const current = els.transferList.children[index];
+    if (current !== row) {
+      els.transferList.insertBefore(row, current || null);
+    }
+  });
+
+  els.transferList.scrollTop = scrollTop;
+}
+
+function updateTransferRow(row, item) {
+  row.dataset.state = item.state;
+  row._name.textContent = item.originalName;
+  row._name.title = item.originalName;
+  row._percent.textContent = `${Math.round(item.percent * 100)}%`;
+  row._fill.style.width = `${Math.round(item.percent * 100)}%`;
+  fillTransferMeta(row._meta, item);
+}
+
+function renderTransfer(item) {
+  const row = document.createElement("li");
+  row.className = "transfer";
+  row.dataset.state = item.state;
+  row.dataset.key = String(item.key);
+
+  const top = document.createElement("div");
+  top.className = "transfer-top";
+
+  const name = document.createElement("span");
+  name.className = "transfer-name";
+  name.textContent = item.originalName;
+  name.title = item.originalName;
+
+  const percent = document.createElement("span");
+  percent.className = "transfer-percent";
+  percent.textContent = `${Math.round(item.percent * 100)}%`;
+
+  top.append(name, percent);
+
+  const bar = document.createElement("div");
+  bar.className = "transfer-bar";
+  bar.setAttribute("aria-hidden", "true");
+  const fill = document.createElement("span");
+  fill.style.width = `${Math.round(item.percent * 100)}%`;
+  bar.append(fill);
+
+  const meta = document.createElement("div");
+  meta.className = "transfer-meta";
+  fillTransferMeta(meta, item);
+
+  const actions = document.createElement("div");
+  actions.className = "transfer-actions";
+
+  const addAction = (label, handler, primary = false) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (primary) button.className = "primary";
+    button.addEventListener("click", handler);
+    actions.append(button);
+  };
+
+  if (item.state === "active" || item.state === "queued") {
+    addAction("Pause", () => uploadManager?.pause(item.queueId));
+    addAction("Cancel", () => uploadManager?.cancel(item.queueId));
+  } else if (item.state === "paused") {
+    addAction("Resume", () => uploadManager?.resume(item.queueId), true);
+    addAction("Cancel", () => uploadManager?.cancel(item.queueId));
+  } else if (item.state === "needs-file") {
+    addAction(
+      "Resume",
+      () => openFilePicker(`resume:${item.uploadId}`),
+      true,
+    );
+    addAction(
+      "Discard",
+      () => uploadManager?.discardPending(item.uploadId),
+    );
+  } else if (item.state === "failed") {
+    addAction("Retry", () => uploadManager?.retry(item.queueId), true);
+    addAction("Remove", () => uploadManager?.remove(item.queueId));
+  } else if (
+    item.state === "done" ||
+    item.state === "cancelled"
+  ) {
+    addAction("Remove", () => uploadManager?.remove(item.queueId));
+  }
+
+  row.append(top, bar, meta);
+  if (actions.childElementCount > 0) row.append(actions);
+
+  row._name = name;
+  row._percent = percent;
+  row._fill = fill;
+  row._meta = meta;
+  return row;
+}
+
+function fillTransferMeta(meta, item) {
+  const addMeta = (text, className = "") => {
+    if (!text) return;
+    const span = document.createElement("span");
+    if (className) span.className = className;
+    span.textContent = text;
+    meta.append(span);
+  };
+
+  meta.replaceChildren();
+
+  if (item.state === "active") {
+    addMeta(
+      `${formatSize(item.offset)} of ${formatSize(item.size)}`,
+    );
+    addMeta(formatSpeed(item.speed));
+    addMeta(formatDuration(item.eta));
+  } else if (item.state === "queued") {
+    addMeta("Waiting for a free transfer slot.");
+  } else if (item.state === "paused") {
+    addMeta("Paused.");
+  } else if (item.state === "needs-file") {
+    addMeta("Select the original file to resume.");
+  } else if (item.state === "failed") {
+    addMeta(item.error || "Upload failed.", "transfer-error");
+    if (item.authRequired) addMeta("Unlock again to continue.");
+  } else if (item.state === "done") {
+    addMeta(`Uploaded ${formatSize(item.size)}.`);
+    if (item.name !== item.originalName) {
+      addMeta(`Saved as ${item.name}.`);
+    }
+  } else if (item.state === "cancelled") {
+    addMeta("Cancelled.");
+  }
+
+  if (item.folder !== state.path && item.state !== "done") {
+    addMeta(`to ${item.folder === "/" ? "home" : item.folder}`);
+  }
+}
+
+function askConflict(file, folder, canReplace) {
+  if (conflictResolve) {
+    const previous = conflictResolve;
+    conflictResolve = null;
+    previous("skip");
+  }
+
+  return new Promise((resolve) => {
+    conflictResolve = resolve;
+    els.conflictMessage.textContent =
+      `"${file.name}" already exists in ` +
+      `${folder === "/" ? "this folder" : folder}. ` +
+      "Replace it, keep both files, or skip this one.";
+    els.conflictAll.checked = false;
+    els.conflictReplace.disabled = !canReplace;
+    els.conflictReplace.title = canReplace
+      ? ""
+      : "A folder with this name already exists.";
+    els.conflict.hidden = false;
+    els.conflictKeep.focus();
+  });
+}
+
+function closeConflict() {
+  const resolve = conflictResolve;
+  conflictResolve = null;
+  els.conflict.hidden = true;
+
+  if (resolve) resolve("skip");
+}
+
+function answerConflict(policy) {
+  if (!conflictResolve) return;
+
+  if (els.conflictAll.checked) {
+    conflictApplyAll = policy;
+  }
+
+  const resolve = conflictResolve;
+  conflictResolve = null;
+  els.conflict.hidden = true;
+  resolve(policy);
+}
+
+function openFilePicker(mode) {
+  els.fileInput.dataset.mode = mode;
+  els.fileInput.multiple = mode === "upload";
+  els.fileInput.value = "";
+  els.fileInput.click();
+}
+
+async function handleFiles(files) {
+  if (!uploadManager) {
+    setStatus("Uploads are not available. Reload the page.", "error");
+    return;
+  }
+
+  if (!state.authenticated) {
+    showLogin("Enter the PIN to upload files.");
+    return;
+  }
+
+  if (!state.uploadsEnabled) {
+    setStatus("Uploads are disabled on this server.", "warning");
+    return;
+  }
+
+  const selected = files.filter(
+    (file) =>
+      file &&
+      typeof file.name === "string" &&
+      typeof file.size === "number" &&
+      typeof file.slice === "function",
+  );
+
+  if (selected.length === 0) return;
+
+  const folder = state.path;
+  const existing = new Map(
+    state.entries.map((entry) => [
+      entry.name.toLocaleLowerCase(),
+      entry,
+    ]),
+  );
+
+  conflictApplyAll = "";
+  state.transfersCollapsed = false;
+
+  for (const file of selected) {
+    if (!state.authenticated) break;
+
+    const match = existing.get(file.name.toLocaleLowerCase());
+    let policy = "keep";
+
+    if (match) {
+      if (
+        conflictApplyAll &&
+        !(conflictApplyAll === "replace" && match.type === "dir")
+      ) {
+        policy = conflictApplyAll;
+      } else {
+        policy = await askConflict(
+          file,
+          folder,
+          match.type !== "dir",
+        );
+      }
+
+      if (policy === "skip") continue;
+    }
+
+    uploadManager.enqueue(file, { folder, policy });
+  }
+
+  renderTransfers();
+}
+
+async function onFileInputChange() {
+  const mode = els.fileInput.dataset.mode || "upload";
+  const files = Array.from(els.fileInput.files || []);
+
+  delete els.fileInput.dataset.mode;
+  els.fileInput.value = "";
+
+  if (files.length === 0) return;
+
+  if (mode.startsWith("resume:")) {
+    const uploadId = mode.slice("resume:".length);
+    try {
+      uploadManager?.resumePending(uploadId, files[0]);
+      state.transfersCollapsed = false;
+      renderTransfers();
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Could not resume upload.",
+        "error",
+      );
+    }
+    return;
+  }
+
+  await handleFiles(files);
+}
+
+els.upload.addEventListener("click", () => openFilePicker("upload"));
+els.fileInput.addEventListener("change", onFileInputChange);
+
+els.transfersToggle.addEventListener("click", () => {
+  state.transfersCollapsed = !state.transfersCollapsed;
+  renderTransfers();
+});
+
+els.transfersClear.addEventListener("click", () => {
+  uploadManager?.clearFinished();
+  renderTransfers();
+});
+
+els.conflictReplace.addEventListener("click", () => {
+  answerConflict("replace");
+});
+els.conflictKeep.addEventListener("click", () => {
+  answerConflict("keep");
+});
+els.conflictSkip.addEventListener("click", () => {
+  answerConflict("skip");
+});
+
+els.conflict.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeConflict();
+    return;
+  }
+
+  if (event.key !== "Tab") return;
+
+  const focusable = [
+    els.conflictReplace,
+    els.conflictKeep,
+    els.conflictSkip,
+    els.conflictAll,
+  ].filter((element) => !element.disabled);
+
+  if (focusable.length === 0) return;
+
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+
+els.conflict.addEventListener("click", (event) => {
+  if (event.target === els.conflict) closeConflict();
+});
+
+document.addEventListener("dragenter", (event) => {
+  if (!state.authenticated || !state.uploadsEnabled) return;
+
+  const types = Array.from(event.dataTransfer?.types || []);
+  if (!types.includes("Files")) return;
+
+  event.preventDefault();
+  dragDepth += 1;
+  showDropzone();
+});
+
+document.addEventListener("dragover", (event) => {
+  if (els.dropzone.hidden) return;
+
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+});
+
+document.addEventListener("dragleave", (event) => {
+  if (els.dropzone.hidden) return;
+
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) hideDropzone();
+});
+
+document.addEventListener("drop", (event) => {
+  if (els.dropzone.hidden) return;
+
+  event.preventDefault();
+  const files = Array.from(event.dataTransfer?.files || []);
+  hideDropzone();
+
+  if (files.length > 0) handleFiles(files);
+});
+
+window.addEventListener("blur", hideDropzone);
+
 els.loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
 
@@ -577,7 +1187,10 @@ els.loginForm.addEventListener("submit", async (event) => {
         Number.isInteger(payload?.max_transfers) && payload.max_transfers > 0
           ? payload.max_transfers
           : 5;
+      state.uploadsEnabled = payload?.uploads_enabled !== false;
+      if (uploadManager) uploadManager.setLimit(state.maxTransfers);
       hideLogin();
+      await restoreUploads();
       await load(state.path, { syncUrl: true });
       if (state.authenticated) {
         els.heading.focus();

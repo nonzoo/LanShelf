@@ -34,6 +34,7 @@ STATIC_ROUTES = {
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/pairing.js": ("pairing.js", "text/javascript; charset=utf-8"),
     "/static/transfers.js": ("transfers.js", "text/javascript; charset=utf-8"),
+    "/static/upload.js": ("upload.js", "text/javascript; charset=utf-8"),
 }
 
 CSP = (
@@ -132,6 +133,15 @@ class LanShelfHandler(BaseHTTPRequestHandler):
     def app_server(self) -> "LanShelfServer":
         return cast("LanShelfServer", self.server)
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except ConnectionError:
+            # Clients abort in-flight downloads and upload chunks when a
+            # transfer is paused, cancelled, or the tab closes. The socket
+            # is already gone, so there is nothing left to send.
+            self.close_connection = True
+
     def do_GET(self) -> None:
         self._handle(head_only=False)
 
@@ -156,8 +166,6 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/uploads/"):
             self._handle_upload_post(parsed)
             return
-
-        # The request body, if any, is never read here.
 
         # The request body, if any, is never read here.
         self.close_connection = True
@@ -341,6 +349,8 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "expires_in": ttl,
                 "csrf_token": csrf_token,
+                "max_transfers": self.app_server.settings.max_transfers,
+                "uploads_enabled": self.app_server.settings.uploads_enabled,
             },
             False,
             extra_headers={
@@ -372,6 +382,8 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "expires_in": ttl,
                 "csrf_token": csrf_token,
+                "max_transfers": self.app_server.settings.max_transfers,
+                "uploads_enabled": self.app_server.settings.uploads_enabled,
             },
             False,
             extra_headers={
@@ -582,6 +594,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             name=payload.get("name"),
             size=payload.get("size"),
             folder=payload.get("folder", "/"),
+            policy=payload.get("policy", "keep"),
         )
         self._send_json(HTTPStatus.CREATED, result, False)
 
@@ -1143,16 +1156,20 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        for name, value in (extra_headers or {}).items():
-            self.send_header(name, value)
-        self._send_common_headers()
-        self.end_headers()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
+            self._send_common_headers()
+            self.end_headers()
 
-        if not head_only and body:
-            self.wfile.write(body)
+            if not head_only and body:
+                self.wfile.write(body)
+        except ConnectionError:
+            # The client disconnected while the response was being sent.
+            self.close_connection = True
 
     def _send_common_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")

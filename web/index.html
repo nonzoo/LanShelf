@@ -7,6 +7,7 @@
   <title>LanShelf</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/transfers.js" defer></script>
+  <script src="/static/upload.js" defer></script>
   <script src="/static/pairing.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
@@ -19,6 +20,8 @@
     <div class="tools">
       <button id="back" class="icon-button" type="button"
               aria-label="Back to parent folder" hidden>←</button>
+      <button id="upload" class="icon-button" type="button"
+              aria-label="Upload files" title="Upload files" hidden>⬆</button>
       <button id="refresh" class="icon-button" type="button"
               aria-label="Refresh folder">↻</button>
       <button id="logout" class="lock-button" type="button">Lock</button>
@@ -52,9 +55,53 @@
     </noscript>
 
     <footer class="footnote">
-      Tap a file to open it. Use ↓ to download, or 🔗 to copy a link.
+      Tap a file to open it. Use ↓ to download, 🔗 to copy a link, or ⬆ to upload.
     </footer>
   </main>
+
+  <input id="file-input" type="file" multiple hidden>
+
+  <div id="dropzone" class="dropzone" hidden>
+    <div class="dropzone-card">
+      <div class="dropzone-icon" aria-hidden="true">⬆</div>
+      <p>Drop files to upload to <strong id="drop-folder">this folder</strong>.</p>
+    </div>
+  </div>
+
+  <section id="transfers" class="transfers" aria-label="Upload queue" hidden>
+    <div class="transfers-head">
+      <button id="transfers-toggle" class="transfers-title" type="button"
+              aria-expanded="true">
+        <span>Uploads</span>
+        <span id="transfers-summary" class="transfers-summary"></span>
+      </button>
+      <button id="transfers-clear" class="transfers-clear" type="button" hidden>
+        Clear finished
+      </button>
+    </div>
+    <div class="overall" aria-hidden="true">
+      <span id="overall-bar"></span>
+    </div>
+    <ul id="transfer-list" class="transfer-list"></ul>
+  </section>
+
+  <section id="conflict" class="modal" role="dialog" aria-modal="true"
+           aria-labelledby="conflict-title"
+           aria-describedby="conflict-message" hidden>
+    <div class="modal-card">
+      <h2 id="conflict-title">File already exists</h2>
+      <p id="conflict-message" class="modal-message"></p>
+      <label class="modal-check">
+        <input id="conflict-all" type="checkbox">
+        <span>Use this choice for the rest</span>
+      </label>
+      <div class="modal-actions">
+        <button id="conflict-replace" class="danger" type="button">Replace</button>
+        <button id="conflict-keep" class="primary" type="button">Keep both</button>
+        <button id="conflict-skip" class="secondary" type="button">Skip</button>
+      </div>
+    </div>
+  </section>
 
   <section id="login" class="login" role="dialog" aria-modal="true"
            aria-labelledby="login-title" hidden>

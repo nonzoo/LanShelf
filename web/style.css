@@ -10,6 +10,7 @@
   --on-accent: #ffffff;
   --danger: #b42318;
   --warning: #8a5a00;
+  --success: #1a7f37;
   --radius: 14px;
   --tap: 48px;
 }
@@ -26,6 +27,7 @@
     --on-accent: #0b1220;
     --danger: #ff8a80;
     --warning: #f0c36d;
+    --success: #6fdd8b;
   }
 }
 
@@ -140,7 +142,12 @@ button { cursor: pointer; }
 select:focus-visible,
 #pin:focus-visible,
 .login-submit:focus-visible,
-.button-link:focus-visible {
+.button-link:focus-visible,
+.transfers-title:focus-visible,
+.transfers-clear:focus-visible,
+.transfer-actions button:focus-visible,
+.modal-actions button:focus-visible,
+.modal-check input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -403,6 +410,326 @@ a.entry-main {
   text-align: center;
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+body.has-transfers {
+  padding-bottom: calc(
+    min(52vh, 420px) + env(safe-area-inset-bottom)
+  );
+}
+
+body.has-transfers.is-transfers-collapsed {
+  padding-bottom: calc(76px + env(safe-area-inset-bottom));
+}
+
+.transfers {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  max-height: min(52vh, 420px);
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  border-radius: 18px 18px 0 0;
+  background: var(--surface);
+  box-shadow: 0 -12px 40px rgb(0 0 0 / 0.16);
+}
+
+.transfers.is-collapsed {
+  max-height: none;
+}
+
+.transfers.is-collapsed .overall,
+.transfers.is-collapsed .transfer-list {
+  display: none;
+}
+
+.transfers-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 4px 14px;
+}
+
+.transfers-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-weight: 700;
+}
+
+.transfers-summary {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfers-clear {
+  flex: none;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.overall {
+  flex: none;
+  height: 4px;
+  margin: 0 14px 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-2);
+}
+
+.overall > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.transfer-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0 14px 12px;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.transfer {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.transfer-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.transfer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-percent {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+.transfer-bar > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.transfer[data-state="done"] .transfer-bar > span {
+  background: var(--success);
+}
+
+.transfer[data-state="failed"] .transfer-bar > span,
+.transfer[data-state="cancelled"] .transfer-bar > span {
+  background: var(--danger);
+}
+
+.transfer[data-state="paused"] .transfer-bar > span {
+  background: var(--warning);
+}
+
+.transfer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.transfer-meta .transfer-error {
+  color: var(--danger);
+}
+
+.transfer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.transfer-actions button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.transfer-actions button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.transfer-actions button:disabled,
+.modal-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.transfer-actions button:active {
+  background: var(--surface-2);
+}
+
+.transfer-actions button.primary:active {
+  background: var(--accent);
+  opacity: 0.8;
+}
+
+.dropzone {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 0.45);
+  pointer-events: none;
+}
+
+.dropzone-card {
+  width: min(100%, 340px);
+  padding: 26px 22px;
+  border: 2px dashed var(--accent);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.25);
+}
+
+.dropzone-card p {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.dropzone-icon {
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(0 0 0 / 0.55);
+}
+
+.modal-card {
+  width: min(100%, 380px);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.25);
+}
+
+.modal-card h2 {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+  letter-spacing: -0.01em;
+}
+
+.modal-message {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.modal-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.modal-actions button {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.modal-actions button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.modal-actions button.danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.modal-actions button.secondary {
+  grid-column: 1 / -1;
 }
 
 .login {

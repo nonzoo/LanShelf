@@ -32,6 +32,7 @@ MAX_FILENAME_LENGTH = 255
 
 FORBIDDEN_NAME_CHARS = frozenset('<>:"/\\|?*')
 UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+CONFLICT_POLICIES = frozenset({"keep", "replace"})
 
 
 class UploadError(Exception):
@@ -63,6 +64,7 @@ class UploadSession:
     manifest_path: Path
     created_at: float
     updated_at: float
+    policy: str = "keep"
     done: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -163,8 +165,21 @@ class UploadManager:
 
         self.cleanup()
 
-    def start(self, *, name: object, size: object, folder: object = "/") -> dict:
+    def start(
+        self,
+        *,
+        name: object,
+        size: object,
+        folder: object = "/",
+        policy: object = "keep",
+    ) -> dict:
         clean_name = validate_upload_name(name)
+
+        if not isinstance(policy, str) or policy not in CONFLICT_POLICIES:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                "invalid conflict policy",
+            )
 
         if isinstance(size, bool) or not isinstance(size, int):
             raise UploadError(
@@ -228,6 +243,7 @@ class UploadManager:
                     "name": clean_name,
                     "folder": virtual_folder,
                     "size": size,
+                    "policy": policy,
                     "created_at": now,
                 },
             )
@@ -248,6 +264,7 @@ class UploadManager:
             manifest_path=manifest_path,
             created_at=now,
             updated_at=now,
+            policy=policy,
         )
 
         with self._lock:
@@ -414,6 +431,7 @@ class UploadManager:
         return {
             "ok": True,
             "name": target.name,
+            "folder": virtual_folder,
             "path": join_virtual(virtual_folder, target.name),
             "size": session.size,
         }
@@ -497,6 +515,9 @@ class UploadManager:
         }
 
     def _publish(self, session: UploadSession, folder_path: Path) -> Path:
+        if session.policy == "replace":
+            return self._publish_replace(session, folder_path)
+
         stem, suffix = os.path.splitext(session.name)
 
         for index in range(10000):
@@ -560,6 +581,26 @@ class UploadManager:
             HTTPStatus.CONFLICT,
             "too many files with that name",
         )
+
+    @staticmethod
+    def _publish_replace(session: UploadSession, folder_path: Path) -> Path:
+        target = folder_path / session.name
+
+        if target.exists() and target.is_dir():
+            raise UploadError(
+                HTTPStatus.CONFLICT,
+                "a folder with that name already exists",
+            )
+
+        try:
+            os.replace(session.data_path, target)
+        except OSError as exc:
+            raise UploadError(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "could not replace the existing file",
+            ) from exc
+
+        return target
 
     @staticmethod
     def _candidate_name(stem: str, suffix: str, index: int) -> str:

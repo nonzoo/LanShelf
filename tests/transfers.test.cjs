@@ -96,6 +96,72 @@ test("cancelling active and queued transfers works", async () => {
   assert.equal(queue.activeCount, 0);
 });
 
+test("a paused transfer frees its slot and can resume", async () => {
+  const queue = new TransferQueue({ limit: 1 });
+  const runs = [];
+  let secondRan = false;
+
+  const id = queue.add({
+    label: "pausable",
+    run: ({ signal }) =>
+      new Promise((resolve, reject) => {
+        runs.push({ resolve, signal });
+        signal.addEventListener("abort", () => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      }),
+  });
+  queue.add({
+    label: "next",
+    run: () => {
+      secondRan = true;
+    },
+  });
+
+  await tick();
+  assert.equal(runs.length, 1);
+
+  assert.equal(queue.pause(id), true);
+  await settle();
+
+  assert.equal(queue.snapshot()[0].state, "paused");
+  assert.equal(queue.activeCount, 0);
+  assert.equal(secondRan, true);
+
+  assert.equal(queue.resume(id), true);
+  await tick();
+  assert.equal(queue.activeCount, 1);
+  assert.equal(runs.length, 2);
+
+  runs[1].resolve();
+  await settle();
+  assert.equal(queue.snapshot()[0].state, "done");
+});
+
+test("the transfer limit can be changed at runtime", async () => {
+  const queue = new TransferQueue({ limit: 1 });
+  const releases = [];
+
+  for (let index = 0; index < 3; index += 1) {
+    queue.add({
+      run: () =>
+        new Promise((resolve) => {
+          releases.push(resolve);
+        }),
+    });
+  }
+
+  await tick();
+  assert.equal(releases.length, 1);
+
+  queue.setLimit(3);
+  await tick();
+  assert.equal(releases.length, 3);
+  assert.throws(() => queue.setLimit(0), RangeError);
+});
+
 test("failed transfers can be retried", async () => {
   let attempts = 0;
   const queue = new TransferQueue({ limit: 1 });

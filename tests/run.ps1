@@ -8,11 +8,12 @@ py -3.14 -m py_compile `
     lanshelf\handler.py `
     lanshelf\pairing.py `
     lanshelf\server.py `
-    lanshelf\transfers.py
+    lanshelf\transfers.py `
     lanshelf\uploads.py
 
 node --check web\app.js
 node --check web\pairing.js
 node --check web\transfers.js
+node --check web\upload.js
 py -3.14 -m unittest discover -s tests -v
-node --test tests\transfers.test.cjs
+node --test tests\transfers.test.cjs tests\upload.test.cjs

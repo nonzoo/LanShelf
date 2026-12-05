@@ -157,11 +157,17 @@ class Step3HttpTests(unittest.TestCase):
         name: object,
         size: object,
         folder: object = "/",
+        policy: object = "keep",
     ) -> tuple[int, dict]:
         status, _, body = self.running.request(
             "POST",
             "/api/uploads/start",
-            {"name": name, "size": size, "folder": folder},
+            {
+                "name": name,
+                "size": size,
+                "folder": folder,
+                "policy": policy,
+            },
             headers=self.auth_headers,
         )
         return status, json.loads(body) if body else {}
@@ -279,6 +285,54 @@ class Step3HttpTests(unittest.TestCase):
             second,
         )
 
+    def test_replace_policy_overwrites_the_existing_file(self) -> None:
+        (self.running.root / "replace.txt").write_text(
+            "old contents",
+            encoding="utf-8",
+        )
+        data = b"new contents"
+
+        status, payload = self.start_upload(
+            "replace.txt",
+            len(data),
+            policy="replace",
+        )
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+        self.chunk(upload_id, 0, data)
+        status, _, body = self.finish(upload_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["name"], "replace.txt")
+        self.assertEqual(
+            (self.running.root / "replace.txt").read_bytes(),
+            data,
+        )
+        self.assertFalse((self.running.root / "replace (1).txt").exists())
+
+    def test_replace_policy_rejects_a_folder_with_the_same_name(self) -> None:
+        (self.running.root / "blocked").mkdir()
+
+        status, payload = self.start_upload(
+            "blocked",
+            1,
+            policy="replace",
+        )
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+        self.chunk(upload_id, 0, b"x")
+        status, _, _ = self.finish(upload_id)
+        self.assertEqual(status, 409)
+        self.assertTrue((self.running.root / "blocked").is_dir())
+
+    def test_rejects_unknown_conflict_policy(self) -> None:
+        status, payload = self.start_upload(
+            "policy.txt",
+            1,
+            policy="overwrite",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("policy", payload.get("error", ""))
+
     def test_rejects_unsafe_names_and_folders(self) -> None:
         cases = (
             ("../evil.txt", 10, "/", 400),
@@ -354,6 +408,15 @@ class Step3HttpTests(unittest.TestCase):
         status, _, body = self.finish(upload_id)
         self.assertEqual(status, 409)
         self.assertEqual(json.loads(body)["offset"], 5)
+
+    def test_upload_script_is_public(self) -> None:
+        status, _, body = self.running.request(
+            "GET",
+            "/static/upload.js",
+            headers={"Accept": "text/javascript"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn(b"class UploadManager", body)
 
     def test_upload_requires_csrf(self) -> None:
         status, _, _ = self.running.request(

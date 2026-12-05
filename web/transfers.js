@@ -39,7 +39,7 @@
       const item = this.items.find((candidate) => candidate.id === id);
       if (!item) return false;
 
-      if (item.state === "queued") {
+      if (item.state === "queued" || item.state === "paused") {
         item.state = "cancelled";
         this._notify();
         return true;
@@ -53,6 +53,47 @@
       }
 
       return false;
+    }
+
+    pause(id) {
+      const item = this.items.find((candidate) => candidate.id === id);
+      if (!item) return false;
+
+      if (item.state === "queued") {
+        item.state = "paused";
+        this._notify();
+        return true;
+      }
+
+      if (item.state === "active") {
+        item.state = "paused";
+        item.controller?.abort();
+        this._notify();
+        return true;
+      }
+
+      return false;
+    }
+
+    resume(id) {
+      const item = this.items.find((candidate) => candidate.id === id);
+      if (!item || item.state !== "paused") return false;
+
+      item.state = "queued";
+      item.error = null;
+      this._notify();
+      this._pump();
+      return true;
+    }
+
+    setLimit(limit) {
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new RangeError("limit must be a positive integer");
+      }
+
+      this.limit = limit;
+      this._notify();
+      this._pump();
     }
 
     retry(id) {
@@ -98,11 +139,15 @@
       Promise.resolve()
         .then(() => item.run({ signal: item.controller.signal }))
         .then(() => {
-          if (item.state !== "cancelled") {
+          if (item.state === "active") {
             item.state = "done";
           }
         })
         .catch((error) => {
+          if (item.state === "paused") {
+            return;
+          }
+
           if (item.state === "cancelled" || error?.name === "AbortError") {
             item.state = "cancelled";
             return;
