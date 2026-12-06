@@ -223,6 +223,149 @@ test("re-reads the server offset when chunk responses are lost", async () => {
   assert.equal(manager.snapshot()[0].error, null);
 });
 
+test("recovers when a conflict response body is lost", async () => {
+  const data = Buffer.alloc(CHUNK + 30, 4);
+  const server = new FakeUploadServer();
+  let stored = false;
+  let conflict = false;
+  const manager = new UploadManager({
+    fetchImpl: async (url, options) => {
+      const label = String(url);
+      if (label.includes("/chunk?offset=0") && !stored) {
+        stored = true;
+        // The server stores the chunk but the phone loses the reply.
+        await server.fetch(url, options);
+        throw new TypeError("Failed to fetch");
+      }
+      if (label.includes("/chunk?offset=0") && stored && !conflict) {
+        conflict = true;
+        // The retry receives a 409 whose JSON body is also lost.
+        return {
+          status: 409,
+          ok: false,
+          headers: { get: () => null },
+          async json() {
+            throw new SyntaxError("Unexpected end of JSON input");
+          },
+        };
+      }
+      return server.fetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+  });
+  manager._wait = () => Promise.resolve();
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(new File([data], "lost-conflict.bin"));
+  const { result } = await finished;
+
+  assert.equal(result.name, "lost-conflict.bin");
+  assert.ok(stored);
+  assert.ok(conflict);
+  assert.deepEqual(server.bytes, data);
+  assert.equal(manager.snapshot()[0].state, "done");
+  assert.equal(manager.snapshot()[0].error, null);
+});
+
+test("uses the upload offset header when a chunk reply is unreadable", async () => {
+  const data = Buffer.alloc(CHUNK * 2 + 11, 6);
+  const server = new FakeUploadServer();
+  let dropped = false;
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: async (url, options) => {
+      const response = await server.fetch(url, options);
+      if (!dropped && String(url).includes("/chunk?offset=0")) {
+        dropped = true;
+        return {
+          status: 200,
+          ok: true,
+          headers: {
+            get(name) {
+              return name.toLowerCase() === "x-upload-offset"
+                ? String(server.offset)
+                : null;
+            },
+          },
+          async json() {
+            throw new SyntaxError("Unexpected end of JSON input");
+          },
+        };
+      }
+      return response;
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+  });
+  manager._wait = () => Promise.resolve();
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(new File([data], "header-recovery.bin"));
+  await finished;
+
+  assert.ok(dropped);
+  assert.deepEqual(server.bytes, data);
+  assert.equal(manager.snapshot()[0].state, "done");
+});
+
+test("uses the upload offset header on a lost conflict body", async () => {
+  const data = Buffer.alloc(CHUNK * 2 + 5, 8);
+  const server = new FakeUploadServer();
+  let conflicted = false;
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: async (url, options) => {
+      if (!conflicted && String(url).includes("/chunk?offset=0")) {
+        conflicted = true;
+        // The server stores the chunk but the 409 body is unreadable.
+        await server.fetch(url, options);
+        return {
+          status: 409,
+          ok: false,
+          headers: {
+            get(name) {
+              return name.toLowerCase() === "x-upload-offset"
+                ? String(server.offset)
+                : null;
+            },
+          },
+          async json() {
+            throw new SyntaxError("Unexpected end of JSON input");
+          },
+        };
+      }
+      return server.fetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+  });
+  manager._wait = () => Promise.resolve();
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(new File([data], "conflict-header.bin"));
+  await finished;
+
+  assert.ok(conflicted);
+  assert.deepEqual(server.bytes, data);
+  assert.equal(manager.snapshot()[0].state, "done");
+});
+
 test("a stalled request times out and is retried", async () => {
   const data = Buffer.alloc(CHUNK + 20, 9);
   const file = new File([data], "stalled.bin");

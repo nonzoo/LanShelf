@@ -675,7 +675,7 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 exc.status,
                 {"error": exc.message, **exc.extra},
                 False,
-                extra_headers=exc.headers,
+                extra_headers=self._upload_error_headers(exc),
             )
 
     def _handle_upload_start(self) -> None:
@@ -722,6 +722,14 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
         return True
+
+    @staticmethod
+    def _upload_error_headers(exc: UploadError) -> dict[str, str] | None:
+        headers = dict(exc.headers or {})
+        offset = exc.extra.get("offset")
+        if isinstance(offset, int) and not isinstance(offset, bool):
+            headers.setdefault("X-Upload-Offset", str(offset))
+        return headers or None
 
     def _handle_upload_chunk(self, upload_id: str, query: str) -> None:
         length = -1
@@ -784,14 +792,27 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                     headers={"Retry-After": "1"},
                 ) from exc
         except UploadError as exc:
+            # Reply before draining so a slow phone learns the corrected
+            # offset immediately, even while it is still sending the chunk.
+            self._send_json(
+                exc.status,
+                {"error": exc.message, **exc.extra},
+                False,
+                extra_headers=self._upload_error_headers(exc),
+            )
             if length < 0 or not self._discard_request_body(
                 length,
                 exc.body_consumed,
             ):
                 self.close_connection = True
-            raise
+            return
 
-        self._send_json(HTTPStatus.OK, payload, False)
+        self._send_json(
+            HTTPStatus.OK,
+            payload,
+            False,
+            extra_headers={"X-Upload-Offset": str(payload["offset"])},
+        )
 
     def _handle_upload_finish(self, upload_id: str) -> None:
         payload = self._read_json_body()
@@ -838,7 +859,12 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             )
             return
 
-        self._send_json(HTTPStatus.OK, payload, head_only)
+        self._send_json(
+            HTTPStatus.OK,
+            payload,
+            head_only,
+            extra_headers={"X-Upload-Offset": str(payload["offset"])},
+        )
 
     def _send_login_required(self, head_only: bool) -> None:
         self._send_json(

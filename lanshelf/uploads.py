@@ -28,6 +28,8 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024 * 1024
 FREE_SPACE_RESERVE = 64 * 1024 * 1024
 MAX_UPLOAD_SESSIONS = 64
 UPLOAD_TTL_SECONDS = 24 * 60 * 60
+COMPLETED_TTL_SECONDS = 15 * 60
+MAX_COMPLETED_UPLOADS = 64
 MAX_FILENAME_LENGTH = 255
 
 FORBIDDEN_NAME_CHARS = frozenset('<>:"/\\|?*')
@@ -163,6 +165,7 @@ class UploadManager:
         self.max_upload = max_upload
         self.reserve = reserve
         self._sessions: dict[str, UploadSession] = {}
+        self._completed: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
 
         self.cleanup()
@@ -282,6 +285,10 @@ class UploadManager:
         return self._status_payload(session)
 
     def status(self, upload_id: str) -> dict:
+        completed = self._completed_entry(upload_id)
+        if completed is not None:
+            return self._completed_payload(completed)
+
         session = self._get(upload_id)
         with session.lock:
             if session.done:
@@ -295,8 +302,6 @@ class UploadManager:
         reader: BinaryIO,
         length: int,
     ) -> dict:
-        session = self._get(upload_id)
-
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise UploadError(HTTPStatus.BAD_REQUEST, "invalid offset")
         if isinstance(length, bool) or not isinstance(length, int) or length < 0:
@@ -308,18 +313,34 @@ class UploadManager:
                 max_chunk=self.max_chunk,
             )
 
+        completed = self._completed_entry(upload_id)
+        if completed is not None:
+            # A retry can arrive after the file was published. Consume the
+            # body so the connection stays usable, then report completion.
+            consumed, drained = self._consume_body(reader, length)
+            if not drained:
+                raise UploadError(
+                    HTTPStatus.CONFLICT,
+                    "upload is already complete",
+                    offset=completed["size"],
+                    body_consumed=consumed,
+                )
+            return self._completed_payload(completed)
+
+        session = self._get(upload_id)
+
         with session.lock:
             if session.done:
                 raise UploadError(HTTPStatus.NOT_FOUND, "upload not found")
 
             received = session.received()
-            if offset != received:
+            if offset > received:
                 raise UploadError(
                     HTTPStatus.CONFLICT,
                     "offset does not match the uploaded bytes",
                     offset=received,
                 )
-            if received + length > session.size:
+            if offset + length > session.size:
                 raise UploadError(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     "chunk exceeds the declared file size",
@@ -328,59 +349,117 @@ class UploadManager:
             if length == 0:
                 return self._status_payload(session)
 
-            try:
-                usage = shutil.disk_usage(self.root)
-            except OSError:
-                usage = None
-            if usage is not None and usage.free < length + self.reserve:
-                raise UploadError(
-                    HTTPStatus.INSUFFICIENT_STORAGE,
-                    "not enough free space",
-                )
+            # A lost response makes the phone replay a chunk the server
+            # already stored. Verify the overlapping bytes and append only
+            # the tail, so a retry succeeds instead of returning 409.
+            overlap = min(max(0, received - offset), length)
+            tail = length - overlap
+            consumed = 0
+            appended = 0
 
-            written = 0
-            try:
-                with session.data_path.open("ab") as handle:
-                    remaining = length
-                    while remaining > 0:
-                        try:
-                            chunk = reader.read(
-                                min(self.chunk_size, remaining)
-                            )
-                        except (TimeoutError, OSError) as exc:
-                            raise UploadError(
-                                HTTPStatus.REQUEST_TIMEOUT,
-                                "upload was interrupted",
-                                offset=received + written,
-                                body_consumed=written,
-                            ) from exc
-                        if not chunk:
-                            break
-                        handle.write(chunk)
-                        written += len(chunk)
-                        remaining -= len(chunk)
-                    handle.flush()
-            except UploadError:
-                raise
-            except OSError as exc:
-                status = (
-                    HTTPStatus.INSUFFICIENT_STORAGE
-                    if exc.errno == errno.ENOSPC
-                    else HTTPStatus.INTERNAL_SERVER_ERROR
-                )
-                raise UploadError(
-                    status,
-                    "could not write the upload",
-                    offset=received + written,
-                    body_consumed=written,
-                ) from exc
+            if tail > 0:
+                try:
+                    usage = shutil.disk_usage(self.root)
+                except OSError:
+                    usage = None
+                if usage is not None and usage.free < tail + self.reserve:
+                    raise UploadError(
+                        HTTPStatus.INSUFFICIENT_STORAGE,
+                        "not enough free space",
+                    )
+
+            if overlap > 0:
+                try:
+                    with session.data_path.open("rb") as existing:
+                        existing.seek(offset)
+                        remaining = overlap
+                        while remaining > 0:
+                            try:
+                                chunk = reader.read(
+                                    min(self.chunk_size, remaining)
+                                )
+                            except (TimeoutError, OSError) as exc:
+                                raise UploadError(
+                                    HTTPStatus.REQUEST_TIMEOUT,
+                                    "upload was interrupted",
+                                    offset=received,
+                                    body_consumed=consumed,
+                                ) from exc
+                            if not chunk:
+                                break
+                            consumed += len(chunk)
+                            remaining -= len(chunk)
+                            if existing.read(len(chunk)) != chunk:
+                                raise UploadError(
+                                    HTTPStatus.CONFLICT,
+                                    "offset does not match the uploaded bytes",
+                                    offset=received,
+                                    body_consumed=consumed,
+                                )
+                except UploadError:
+                    raise
+                except OSError as exc:
+                    raise UploadError(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        "could not verify the upload",
+                        offset=received,
+                        body_consumed=consumed,
+                    ) from exc
+
+                if remaining > 0:
+                    session.updated_at = time.time()
+                    payload = self._status_payload(session)
+                    payload["complete"] = consumed == length
+                    return payload
+
+            if tail > 0:
+                try:
+                    with session.data_path.open("ab") as handle:
+                        remaining = tail
+                        while remaining > 0:
+                            try:
+                                chunk = reader.read(
+                                    min(self.chunk_size, remaining)
+                                )
+                            except (TimeoutError, OSError) as exc:
+                                raise UploadError(
+                                    HTTPStatus.REQUEST_TIMEOUT,
+                                    "upload was interrupted",
+                                    offset=received + appended,
+                                    body_consumed=consumed,
+                                ) from exc
+                            if not chunk:
+                                break
+                            handle.write(chunk)
+                            appended += len(chunk)
+                            consumed += len(chunk)
+                            remaining -= len(chunk)
+                        handle.flush()
+                except UploadError:
+                    raise
+                except OSError as exc:
+                    status = (
+                        HTTPStatus.INSUFFICIENT_STORAGE
+                        if exc.errno == errno.ENOSPC
+                        else HTTPStatus.INTERNAL_SERVER_ERROR
+                    )
+                    raise UploadError(
+                        status,
+                        "could not write the upload",
+                        offset=received + appended,
+                        body_consumed=consumed,
+                    ) from exc
 
             session.updated_at = time.time()
             payload = self._status_payload(session)
-            payload["complete"] = written == length
+            payload["complete"] = consumed == length
             return payload
 
     def finish(self, upload_id: str) -> dict:
+        completed = self._completed_entry(upload_id)
+        if completed is not None:
+            return dict(completed["result"])
+
         session = self._get(upload_id)
 
         with session.lock:
@@ -431,14 +510,16 @@ class UploadManager:
             target = self._publish(session, folder_path)
             session.done = True
 
-        self._forget(session)
-        return {
+        result = {
             "ok": True,
             "name": target.name,
             "folder": virtual_folder,
             "path": join_virtual(virtual_folder, target.name),
             "size": session.size,
         }
+        self._remember_completed(session, result)
+        self._forget(session)
+        return result
 
     def cancel(self, upload_id: str) -> dict:
         session = self._get(upload_id)
@@ -460,6 +541,9 @@ class UploadManager:
                 if now - session.updated_at > self.ttl:
                     self._sessions.pop(upload_id, None)
                     stale.append(session)
+            for upload_id, (stamp, _) in list(self._completed.items()):
+                if now - stamp > COMPLETED_TTL_SECONDS:
+                    self._completed.pop(upload_id, None)
             active_ids = set(self._sessions)
 
         for session in stale:
@@ -504,6 +588,83 @@ class UploadManager:
         with self._lock:
             self._sessions.pop(session.id, None)
         shutil.rmtree(session.staging, ignore_errors=True)
+
+    def _consume_body(
+        self,
+        reader: BinaryIO,
+        length: int,
+    ) -> tuple[int, bool]:
+        """Read and discard a chunk body that is no longer needed."""
+        remaining = length
+        while remaining > 0:
+            try:
+                chunk = reader.read(min(self.chunk_size, remaining))
+            except (TimeoutError, OSError):
+                break
+            if not chunk:
+                break
+            remaining -= len(chunk)
+        return length - remaining, remaining == 0
+
+    def _remember_completed(
+        self,
+        session: UploadSession,
+        result: dict,
+    ) -> None:
+        entry = {
+            "id": session.id,
+            "name": result.get("name", session.name),
+            "folder": result.get("folder", session.folder),
+            "size": session.size,
+            "chunk_size": self.chunk_size,
+            "max_chunk": self.max_chunk,
+            "result": dict(result),
+        }
+        now = time.time()
+
+        with self._lock:
+            self._completed[session.id] = (now, entry)
+            overflow = len(self._completed) - MAX_COMPLETED_UPLOADS
+            if overflow > 0:
+                oldest = sorted(
+                    self._completed.items(),
+                    key=lambda item: item[1][0],
+                )
+                for upload_id, _ in oldest[:overflow]:
+                    self._completed.pop(upload_id, None)
+
+    def _completed_entry(self, upload_id: str) -> dict | None:
+        if not isinstance(upload_id, str) or not UPLOAD_ID_RE.fullmatch(
+            upload_id
+        ):
+            return None
+
+        now = time.time()
+        with self._lock:
+            item = self._completed.get(upload_id)
+            if item is None:
+                return None
+            stamp, entry = item
+            if now - stamp > COMPLETED_TTL_SECONDS:
+                self._completed.pop(upload_id, None)
+                return None
+            return entry
+
+    @staticmethod
+    def _completed_payload(entry: dict) -> dict:
+        size = entry["size"]
+        return {
+            "id": entry["id"],
+            "name": entry["name"],
+            "folder": entry["folder"],
+            "size": size,
+            "offset": size,
+            "received": size,
+            "chunk_size": entry["chunk_size"],
+            "max_chunk": entry["max_chunk"],
+            "complete": True,
+            "done": True,
+        }
 
     def _status_payload(self, session: UploadSession) -> dict:
         received = session.received()

@@ -7,8 +7,21 @@
   const RETRY_CAP_MS = 5000;
   const SPEED_WINDOW_MS = 5000;
   const DEFAULT_CHUNK = 1024 * 1024;
+  const MIN_CHUNK = 256 * 1024;
   const REQUEST_TIMEOUT_MS = 90 * 1000;
   const MAX_TIMEOUT_RETRIES = 1;
+
+  function isIOSDevice() {
+    const nav = global.navigator;
+    if (!nav) return false;
+    const ua = nav.userAgent || "";
+    const platform = nav.platform || "";
+    const maxTouchPoints = nav.maxTouchPoints || 0;
+    return (
+      /iPad|iPhone|iPod/.test(ua) ||
+      (platform === "MacIntel" && maxTouchPoints > 1)
+    );
+  }
 
   class UploadError extends Error {
     constructor(message, { status = 0, code = "", offset = null } = {}) {
@@ -69,7 +82,7 @@
       onAuthRequired = null,
       onChange = null,
       onFinished = null,
-      limit = 5,
+      limit = isIOSDevice() ? 2 : 5,
       chunkSize = DEFAULT_CHUNK,
       requestTimeout = REQUEST_TIMEOUT_MS,
       now = () =>
@@ -81,12 +94,19 @@
         throw new Error("LanShelfTransfers is not loaded");
       }
 
+      this._isIOS = isIOSDevice();
+      const effectiveLimit = this._isIOS ? Math.min(limit, 2) : limit;
+
       this.queue =
         queue ||
         new TransferQueue({
-          limit,
+          limit: effectiveLimit,
           onChange: () => this._syncQueue(),
         });
+
+      if (queue && this._isIOS && typeof this.queue.setLimit === "function") {
+        this.queue.setLimit(effectiveLimit);
+      }
 
       if (typeof this.queue.subscribe === "function") {
         this.queue.subscribe(() => this._syncQueue());
@@ -119,10 +139,77 @@
       this._authNotified = false;
       this._restored = false;
       this._autoPaused = new Set();
+
+      this._wakeLock = null;
+      this._wakeLockPending = false;
+      this._bindLifecycle();
+    }
+
+    _bindLifecycle() {
+      const doc = global.document;
+      if (!doc || typeof doc.addEventListener !== "function") return;
+
+      const handleVisibility = () => {
+        if (doc.visibilityState === "visible") {
+          if (this._autoPaused.size > 0) {
+            this.resumeAutoPaused();
+          }
+          this._updateWakeLock();
+        }
+      };
+
+      doc.addEventListener("visibilitychange", handleVisibility);
+      if (typeof global.addEventListener === "function") {
+        global.addEventListener("pageshow", handleVisibility);
+        global.addEventListener("focus", handleVisibility);
+      }
+    }
+
+    async _updateWakeLock() {
+      const nav = global.navigator;
+      const doc = global.document;
+      if (!nav?.wakeLock || typeof nav.wakeLock.request !== "function") {
+        return;
+      }
+
+      const hasActiveWork = [...this.records.values()].some(
+        (r) => r.state === "active" || r.state === "queued",
+      );
+
+      if (hasActiveWork && doc?.visibilityState === "visible") {
+        if (this._wakeLock || this._wakeLockPending) return;
+        this._wakeLockPending = true;
+        try {
+          const lock = await nav.wakeLock.request("screen");
+          this._wakeLock = lock;
+          lock.addEventListener(
+            "release",
+            () => {
+              if (this._wakeLock === lock) {
+                this._wakeLock = null;
+              }
+            },
+            { once: true },
+          );
+        } catch {
+          // Ignore if low-power mode or permissions block wake lock
+        } finally {
+          this._wakeLockPending = false;
+        }
+      } else if (!hasActiveWork && this._wakeLock) {
+        const lock = this._wakeLock;
+        this._wakeLock = null;
+        try {
+          await lock.release();
+        } catch {
+          // Ignore release errors
+        }
+      }
     }
 
     setLimit(limit) {
-      this.queue.setLimit(limit);
+      const effectiveLimit = this._isIOS ? Math.min(limit, 2) : limit;
+      this.queue.setLimit(effectiveLimit);
     }
 
     enqueue(file, { folder = "/", policy = "keep" } = {}) {
@@ -269,10 +356,9 @@
 
     async restore() {
       if (this._restored) return this.snapshot();
+
       this._restored = true;
-
       const saved = this._readPersisted();
-
       for (const entry of saved) {
         if (
           !entry ||
@@ -281,9 +367,7 @@
         ) {
           continue;
         }
-
         if (this._hasUpload(entry.uploadId)) continue;
-
         try {
           const response = await this.fetchImpl(
             `/api/uploads/${encodeURIComponent(entry.uploadId)}`,
@@ -293,27 +377,21 @@
               cache: "no-store",
             },
           );
-
           if (response.status === 401) {
             this._authRequired();
             break;
           }
-
           if (!response.ok) continue;
-
           const payload = await response.json().catch(() => null);
           if (!payload || payload.id !== entry.uploadId) continue;
-
           const size = Number.isInteger(payload.size)
             ? payload.size
             : entry.size;
           const name =
             typeof payload.name === "string" ? payload.name : entry.name;
-
           if (typeof name !== "string" || !Number.isInteger(size)) {
             continue;
           }
-
           const record = {
             key: this._nextKey++,
             uploadId: entry.uploadId,
@@ -340,14 +418,12 @@
             createdAt: this.now(),
             finishedAt: null,
           };
-
           this.pending.set(entry.uploadId, record);
         } catch {
           // Keep the stored entry for a future page load.
           break;
         }
       }
-
       this._persist();
       this._notify();
       return this.snapshot();
@@ -366,7 +442,6 @@
           `Choose "${record.name}" to resume this upload.`,
         );
       }
-
       this.pending.delete(uploadId);
       record.file = file;
       record.offset = 0;
@@ -378,7 +453,6 @@
     discardPending(uploadId) {
       const record = this.pending.get(uploadId);
       if (!record) return false;
-
       this.pending.delete(uploadId);
       this._discardSession(record);
       this._persist();
@@ -391,14 +465,12 @@
         ...this.pending.values(),
         ...this.records.values(),
       ];
-
       return items.map((record) => {
         const size = record.size;
         const offset = Math.max(
           0,
           Math.min(record.offset || 0, size),
         );
-
         return {
           key: record.queueId ?? record.uploadId,
           queueId: record.queueId,
@@ -446,18 +518,15 @@
 
     _enqueue(record) {
       record.state = "queued";
-
       const queueId = this.queue.add({
         label: record.name,
         run: ({ signal }) => this._execute(record, signal),
       });
-
       record.queueId = queueId;
       this.records.set(queueId, record);
       this._notify();
       return queueId;
     }
-
     async _execute(record, signal) {
       record.state = "active";
       record.authRequired = false;
@@ -466,7 +535,6 @@
       record.eta = null;
       record.samples = [{ t: this.now(), bytes: record.offset || 0 }];
       this._notify();
-
       try {
         return await this._upload(record, signal);
       } catch (error) {
@@ -478,19 +546,17 @@
             error instanceof Error ? error.message : String(error);
         }
         throw error;
+      } finally {
+        this._updateWakeLock();
       }
     }
-
     async _upload(record, signal) {
       if (!this.fetchImpl) {
         throw new UploadError("Uploads are not supported by this browser.");
       }
-
       let restarts = 0;
-
       upload: while (true) {
         this._throwIfAborted(signal);
-
         if (!record.uploadId) {
           const info = await this._start(record, signal);
           record.uploadId = info.id;
@@ -518,16 +584,13 @@
             throw error;
           }
         }
-
         while (record.offset < record.size) {
           this._throwIfAborted(signal);
-
           const end = Math.min(
             record.offset + record.chunkSize,
             record.size,
           );
           let payload;
-
           try {
             payload = await this._chunk(record, end, signal);
           } catch (error) {
@@ -539,7 +602,6 @@
               this._persist();
               continue upload;
             }
-
             if (
               error instanceof UploadError &&
               error.status === 409 &&
@@ -548,17 +610,22 @@
               this._syncProgress(record, error.offset, true);
               continue;
             }
-
-            // A phone can lose the response after the server stored the
-            // chunk. Re-read the server offset before retrying the same
-            // bytes, otherwise every retry keeps sending a stale offset.
+            const timedOut =
+              error instanceof UploadError && error.code === "timeout";
+            const shrunk = timedOut && record.chunkSize > MIN_CHUNK;
+            if (shrunk) {
+              record.chunkSize = Math.max(
+                MIN_CHUNK,
+                Math.floor(record.chunkSize / 2),
+              );
+            }
             const canResync =
               error instanceof UploadError &&
               !isAbortError(error, signal) &&
               (error.status === 0 ||
                 error.status === 408 ||
+                error.status === 409 ||
                 error.status >= 500);
-
             if (canResync) {
               try {
                 const info = await this._status(record, signal);
@@ -566,58 +633,65 @@
                   Number.isInteger(info.offset) &&
                   info.offset !== record.offset
                 ) {
-                  record.chunkSize = clampChunk(info.chunk_size);
+                  record.chunkSize = Math.min(
+                    record.chunkSize,
+                    clampChunk(info.chunk_size),
+                  );
                   this._syncProgress(record, info.offset, true);
                   continue;
                 }
               } catch (statusError) {
                 if (isAbortError(statusError, signal)) throw statusError;
               }
+              if (shrunk) continue;
             }
-
             throw error;
           }
-
           const next = Number.isInteger(payload.offset)
             ? payload.offset
             : end;
-
           if (next <= record.offset && record.offset < record.size) {
             throw new UploadError(
               "The server did not accept the upload chunk.",
             );
           }
-
           this._syncProgress(record, next);
         }
-
         this._throwIfAborted(signal);
-
         try {
           const result = await this._finish(record, signal);
           this._complete(record, result);
           return result;
         } catch (error) {
-          if (
-            error instanceof UploadError &&
-            error.status === 409 &&
-            Number.isInteger(error.offset)
-          ) {
-            this._syncProgress(record, error.offset, true);
-            continue;
+          if (error instanceof UploadError && error.status === 409) {
+            if (Number.isInteger(error.offset)) {
+              this._syncProgress(record, error.offset, true);
+              continue;
+            }
+            try {
+              const info = await this._status(record, signal);
+              if (
+                Number.isInteger(info.offset) &&
+                info.offset !== record.offset &&
+                info.offset <= record.size
+              ) {
+                this._syncProgress(record, info.offset, true);
+                continue;
+              }
+            } catch (statusError) {
+              if (isAbortError(statusError, signal)) throw statusError;
+            }
+            throw error;
           }
-
           if (error instanceof UploadError && error.status === 404) {
             throw new UploadError(
               "The server did not confirm the upload. Refresh the folder before retrying.",
             );
           }
-
           throw error;
         }
       }
     }
-
     async _start(record, signal) {
       return this._request(
         "/api/uploads/start",
@@ -634,7 +708,6 @@
         signal,
       );
     }
-
     async _status(record, signal) {
       return this._request(
         `/api/uploads/${encodeURIComponent(record.uploadId)}`,
@@ -647,19 +720,20 @@
     }
 
     async _chunk(record, end, signal) {
-      const blob = record.file.slice(record.offset, end);
+      const slice = record.file.slice(record.offset, end);
+      const body =
+        this._isIOS && typeof slice.arrayBuffer === "function"
+          ? await slice.arrayBuffer()
+          : slice;
       const headers = this._jsonHeaders({
         "Content-Type": "application/octet-stream",
       });
-
       return this._request(
-        `/api/uploads/${encodeURIComponent(
-          record.uploadId,
-        )}/chunk?offset=${record.offset}`,
+        `/api/uploads/${encodeURIComponent(record.uploadId)}/chunk?offset=${record.offset}`,
         {
           method: "POST",
           headers,
-          body: blob,
+          body,
         },
         signal,
       );
@@ -676,7 +750,6 @@
         signal,
       );
     }
-
     _jsonHeaders(extra = {}) {
       const headers = {
         Accept: "application/json",
@@ -687,24 +760,19 @@
       if (csrf) headers["X-CSRF-Token"] = csrf;
       return headers;
     }
-
     async _request(url, options, signal) {
       let attempt = 0;
       let csrfRetried = false;
       let timeoutRetries = 0;
-
       while (true) {
         this._throwIfAborted(signal);
-
         const controller = new AbortController();
         let timedOut = false;
-
         const onAbort = () => controller.abort();
         const timer = global.setTimeout(() => {
           timedOut = true;
           controller.abort();
         }, this.requestTimeout);
-
         if (signal) {
           if (signal.aborted) {
             global.clearTimeout(timer);
@@ -712,35 +780,53 @@
           }
           signal.addEventListener("abort", onAbort, { once: true });
         }
-
         const request = {
           ...options,
           credentials: "same-origin",
           cache: "no-store",
           signal: controller.signal,
         };
-
         let response = null;
         let payload = null;
         let readError = null;
-
+        let headerOffset = null;
         try {
           response = await this.fetchImpl(url, request);
-
+          const header = response.headers?.get?.("X-Upload-Offset");
+          if (
+            header !== null &&
+            header !== undefined &&
+            header !== "" &&
+            Number.isInteger(Number(header)) &&
+            Number(header) >= 0
+          ) {
+            headerOffset = Number(header);
+          }
           try {
             payload = await response.json();
           } catch (error) {
             readError = error;
           }
-
           if (
             !readError &&
             response.ok &&
             (payload === null || typeof payload !== "object")
           ) {
-            readError = new SyntaxError(
-              "The server sent an incomplete response.",
-            );
+            if (headerOffset === null) {
+              readError = new SyntaxError(
+                "The server sent an incomplete response.",
+              );
+            } else {
+              payload = {};
+            }
+          }
+          if (
+            !readError &&
+            response.ok &&
+            headerOffset !== null &&
+            !Number.isInteger(payload?.offset)
+          ) {
+            payload.offset = headerOffset;
           }
         } catch (error) {
           readError = error;
@@ -748,19 +834,16 @@
           global.clearTimeout(timer);
           signal?.removeEventListener("abort", onAbort);
         }
-
         if (readError && (!response || response.ok)) {
           if (signal?.aborted) throw abortError();
           if (readError?.name === "AbortError" && !timedOut) {
             throw abortError();
           }
-
           if (timedOut) {
-            // Give a stalled request one chance to recover, then free
-            // the queue slot so the other uploads can keep moving.
             if (timeoutRetries >= MAX_TIMEOUT_RETRIES) {
               throw new UploadError(
                 "The server stopped responding. Check the connection and retry.",
+                { code: "timeout" },
               );
             }
             timeoutRetries += 1;
@@ -769,22 +852,18 @@
               "The server sent an incomplete response. Check the connection and retry.",
             );
           }
-
           await this._wait(attempt, null, signal);
           attempt += 1;
           continue;
         }
-
         if (response.ok) {
           this._authNotified = false;
           return payload;
         }
-
         if (response.status === 401) {
           this._authRequired();
           throw new UploadAuthError();
         }
-
         if (
           response.status === 403 &&
           payload?.error === "invalid CSRF token" &&
@@ -799,7 +878,6 @@
           }
           if (this.getCsrfToken()) continue;
         }
-
         if (
           (response.status === 429 ||
             response.status === 502 ||
@@ -814,68 +892,56 @@
           attempt += 1;
           continue;
         }
-
         const message =
           typeof payload?.error === "string" && payload.error
             ? payload.error
             : `Upload failed (${response.status}).`;
-
         throw new UploadError(message, {
           status: response.status,
           code: typeof payload?.error === "string" ? payload.error : "",
-          offset: payload?.offset,
+          offset: payload?.offset ?? headerOffset,
         });
       }
     }
-
     _retryAfter(value) {
       if (!value) return null;
       const seconds = Number(value);
       if (!Number.isFinite(seconds) || seconds < 0) return null;
       return Math.min(seconds * 1000, RETRY_CAP_MS);
     }
-
     _wait(attempt, retryAfter, signal) {
       const delay =
         retryAfter ??
         Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS);
-
       return new Promise((resolve, reject) => {
         const timer = global.setTimeout(() => {
           cleanup();
           resolve();
         }, delay);
-
         const onAbort = () => {
           global.clearTimeout(timer);
           cleanup();
           reject(abortError());
         };
-
         const cleanup = () => {
           signal?.removeEventListener("abort", onAbort);
         };
-
         if (signal?.aborted) {
           onAbort();
           return;
         }
-
         signal?.addEventListener("abort", onAbort, { once: true });
       });
     }
-
     _syncProgress(record, next, reset = false) {
       const offset = Math.max(0, Math.min(next, record.size));
       const now = this.now();
-
       if (reset) {
         record.samples = [{ t: now, bytes: offset }];
         record.speed = 0;
         record.eta = null;
       } else if (offset > record.offset) {
         record.samples.push({ t: now, bytes: offset });
-
         const cutoff = now - SPEED_WINDOW_MS;
         while (
           record.samples.length > 2 &&
@@ -883,7 +949,6 @@
         ) {
           record.samples.shift();
         }
-
         const first = record.samples[0];
         const seconds = (now - first.t) / 1000;
         if (seconds >= 0.25) {
@@ -894,14 +959,12 @@
           }
         }
       }
-
       record.offset = offset;
       if (offset >= record.size) {
         record.eta = 0;
       }
       this._notify();
     }
-
     _complete(record, result) {
       record.state = "done";
       record.offset = record.size;
@@ -915,10 +978,8 @@
       record.error = null;
       record.authRequired = false;
       record.uploadId = null;
-
       this._persist();
       this._notify();
-
       if (this.onFinished) {
         try {
           this.onFinished(record, result);
@@ -927,16 +988,13 @@
         }
       }
     }
-
     _syncQueue() {
       const items = new Map(
         this.queue.snapshot().map((item) => [item.id, item]),
       );
-
       for (const [queueId, record] of this.records) {
         const item = items.get(queueId);
         if (!item) continue;
-
         if (item.state === "active") {
           record.state = "active";
         } else if (item.state === "paused") {
@@ -954,14 +1012,11 @@
           if (record.state !== "done") record.state = "done";
         }
       }
-
       this._notify();
     }
-
     _authRequired() {
       if (this._authNotified) return;
       this._authNotified = true;
-
       if (this.onAuthRequired) {
         try {
           this.onAuthRequired();
@@ -970,22 +1025,18 @@
         }
       }
     }
-
     _throwIfAborted(signal) {
       if (signal?.aborted) throw abortError();
     }
-
     _hasUpload(uploadId) {
       for (const record of this.records.values()) {
         if (record.uploadId === uploadId) return true;
       }
       return this.pending.has(uploadId);
     }
-
     async _discardSession(record) {
       const uploadId = record.uploadId;
       if (!uploadId || !this.fetchImpl) return;
-
       try {
         await this.fetchImpl(
           `/api/uploads/${encodeURIComponent(uploadId)}/cancel`,
@@ -1000,16 +1051,13 @@
       } catch {
         // The staging files expire on their own.
       }
-
       if (record.uploadId === uploadId) {
         record.uploadId = null;
       }
       this._persist();
     }
-
     _persist() {
       if (!this.storage) return;
-
       const entries = [...this.pending.values(), ...this.records.values()]
         .filter(
           (record) =>
@@ -1025,11 +1073,9 @@
           policy: record.policy,
           savedAt: Date.now(),
         }));
-
       const unique = new Map(
         entries.map((entry) => [entry.uploadId, entry]),
       );
-
       try {
         if (unique.size === 0) {
           this.storage.removeItem(STORAGE_KEY);
@@ -1043,10 +1089,8 @@
         // Storage can be unavailable in private windows.
       }
     }
-
     _readPersisted() {
       if (!this.storage) return [];
-
       try {
         const raw = this.storage.getItem(STORAGE_KEY);
         if (!raw) return [];
@@ -1056,10 +1100,9 @@
         return [];
       }
     }
-
     _notify() {
+      this._updateWakeLock();
       if (!this.onChange) return;
-
       try {
         this.onChange(this.snapshot());
       } catch (error) {
@@ -1067,10 +1110,8 @@
       }
     }
   }
-
   const api = Object.freeze({ UploadManager, UploadError, UploadAuthError });
   global.LanShelfUpload = api;
-
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
   }

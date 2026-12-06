@@ -253,13 +253,92 @@ class Step3HttpTests(unittest.TestCase):
         names = [entry["name"] for entry in json.loads(body)["entries"]]
         self.assertIn("note.txt", names)
 
+    def test_replayed_chunk_is_accepted(self) -> None:
+        data = b"0123456789"
+        status, payload = self.start_upload("replay.txt", len(data))
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+
+        status, _, body = self.chunk(upload_id, 0, data[:5])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["offset"], 5)
+
+        # A lost response makes the phone send the same bytes again.
+        status, _, body = self.chunk(upload_id, 0, data[:5])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["offset"], 5)
+
+        status, _, _ = self.chunk(upload_id, 5, data[5:])
+        self.assertEqual(status, 200)
+        status, _, _ = self.finish(upload_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            (self.running.root / "replay.txt").read_bytes(),
+            data,
+        )
+
+    def test_overlapping_chunk_appends_only_new_bytes(self) -> None:
+        data = b"abcdefghij"
+        status, payload = self.start_upload("overlap.txt", len(data))
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+
+        status, _, _ = self.chunk(upload_id, 0, data[:6])
+        self.assertEqual(status, 200)
+
+        # The retry starts two bytes back and carries four new bytes.
+        status, _, body = self.chunk(upload_id, 4, data[4:8])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["offset"], 8)
+
+        status, _, _ = self.chunk(upload_id, 8, data[8:])
+        self.assertEqual(status, 200)
+        status, _, _ = self.finish(upload_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            (self.running.root / "overlap.txt").read_bytes(),
+            data,
+        )
+
+    def test_completed_upload_answers_retries(self) -> None:
+        data = b"complete me"
+        status, payload = self.start_upload("completed.txt", len(data))
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+
+        status, _, _ = self.chunk(upload_id, 0, data)
+        self.assertEqual(status, 200)
+        status, _, body = self.finish(upload_id)
+        self.assertEqual(status, 200)
+        first = json.loads(body)
+
+        # The phone may retry status or finish after losing the reply.
+        status, _, body = self.status(upload_id)
+        self.assertEqual(status, 200)
+        state = json.loads(body)
+        self.assertEqual(state["offset"], len(data))
+        self.assertTrue(state["complete"])
+
+        status, _, body = self.finish(upload_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), first)
+
+        # A replayed chunk after completion is a harmless no-op.
+        status, _, body = self.chunk(upload_id, 0, data)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["offset"], len(data))
+        self.assertEqual(
+            (self.running.root / "completed.txt").read_bytes(),
+            data,
+        )
+
     def test_wrong_offset_drains_the_chunk_before_replying(self) -> None:
-        data = b"x" * (256 * 1024)
+        data = b"y" * (256 * 1024)
         status, payload = self.start_upload("drain.bin", len(data) + 1)
         self.assertEqual(status, 201)
         upload_id = payload["id"]
 
-        status, _, _ = self.chunk(upload_id, 0, data[:1])
+        status, _, _ = self.chunk(upload_id, 0, b"x")
         self.assertEqual(status, 200)
 
         request = (
