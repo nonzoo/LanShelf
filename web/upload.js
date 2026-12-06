@@ -6,7 +6,7 @@
   const RETRY_BASE_MS = 500;
   const RETRY_CAP_MS = 5000;
   const SPEED_WINDOW_MS = 5000;
-  const DEFAULT_CHUNK = 4 * 1024 * 1024;
+  const DEFAULT_CHUNK = 1024 * 1024;
   const REQUEST_TIMEOUT_MS = 90 * 1000;
   const MAX_TIMEOUT_RETRIES = 1;
 
@@ -549,6 +549,32 @@
               continue;
             }
 
+            // A phone can lose the response after the server stored the
+            // chunk. Re-read the server offset before retrying the same
+            // bytes, otherwise every retry keeps sending a stale offset.
+            const canResync =
+              error instanceof UploadError &&
+              !isAbortError(error, signal) &&
+              (error.status === 0 ||
+                error.status === 408 ||
+                error.status >= 500);
+
+            if (canResync) {
+              try {
+                const info = await this._status(record, signal);
+                if (
+                  Number.isInteger(info.offset) &&
+                  info.offset !== record.offset
+                ) {
+                  record.chunkSize = clampChunk(info.chunk_size);
+                  this._syncProgress(record, info.offset, true);
+                  continue;
+                }
+              } catch (statusError) {
+                if (isAbortError(statusError, signal)) throw statusError;
+              }
+            }
+
             throw error;
           }
 
@@ -696,13 +722,36 @@
 
         let response = null;
         let payload = null;
+        let readError = null;
 
         try {
           response = await this.fetchImpl(url, request);
-          payload = await response.json().catch(() => null);
+
+          try {
+            payload = await response.json();
+          } catch (error) {
+            readError = error;
+          }
+
+          if (
+            !readError &&
+            response.ok &&
+            (payload === null || typeof payload !== "object")
+          ) {
+            readError = new SyntaxError(
+              "The server sent an incomplete response.",
+            );
+          }
         } catch (error) {
+          readError = error;
+        } finally {
+          global.clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        }
+
+        if (readError && (!response || response.ok)) {
           if (signal?.aborted) throw abortError();
-          if (error?.name === "AbortError" && !timedOut) {
+          if (readError?.name === "AbortError" && !timedOut) {
             throw abortError();
           }
 
@@ -717,16 +766,13 @@
             timeoutRetries += 1;
           } else if (attempt >= MAX_RETRIES) {
             throw new UploadError(
-              "Can't reach the server. Check the connection and retry.",
+              "The server sent an incomplete response. Check the connection and retry.",
             );
           }
 
           await this._wait(attempt, null, signal);
           attempt += 1;
           continue;
-        } finally {
-          global.clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
         }
 
         if (response.ok) {

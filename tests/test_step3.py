@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import time
@@ -14,11 +15,25 @@ from unittest import mock
 from lanshelf.auth import Auth
 from lanshelf.config import Settings
 from lanshelf.server import create_server
-from lanshelf.uploads import UploadError, UploadManager
+from lanshelf.uploads import CHUNK_SIZE, UploadError, UploadManager
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = PROJECT_ROOT / "web"
+
+
+def read_http_response(reader) -> tuple[bytes, dict[bytes, bytes], bytes]:
+    status_line = reader.readline()
+    headers: dict[bytes, bytes] = {}
+    while True:
+        line = reader.readline()
+        if line in (b"\r\n", b"\n", b""):
+            break
+        name, value = line.split(b":", 1)
+        headers[name.strip().lower()] = value.strip()
+
+    length = int(headers.get(b"content-length", b"0"))
+    return status_line, headers, reader.read(length)
 
 
 class RunningServer:
@@ -206,7 +221,7 @@ class Step3HttpTests(unittest.TestCase):
         self.assertEqual(status, 201)
         upload_id = payload["id"]
         self.assertEqual(payload["offset"], 0)
-        self.assertEqual(payload["chunk_size"], 4 * 1024 * 1024)
+        self.assertEqual(payload["chunk_size"], CHUNK_SIZE)
 
         status, _, body = self.chunk(upload_id, 0, data[:5])
         self.assertEqual(status, 200)
@@ -237,6 +252,48 @@ class Step3HttpTests(unittest.TestCase):
         )
         names = [entry["name"] for entry in json.loads(body)["entries"]]
         self.assertIn("note.txt", names)
+
+    def test_wrong_offset_drains_the_chunk_before_replying(self) -> None:
+        data = b"x" * (256 * 1024)
+        status, payload = self.start_upload("drain.bin", len(data) + 1)
+        self.assertEqual(status, 201)
+        upload_id = payload["id"]
+
+        status, _, _ = self.chunk(upload_id, 0, data[:1])
+        self.assertEqual(status, 200)
+
+        request = (
+            f"POST /api/uploads/{upload_id}/chunk?offset=0 HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.running.port}\r\n"
+            f"Cookie: {self.cookie}\r\n"
+            f"X-CSRF-Token: {self.csrf}\r\n"
+            "Content-Type: application/octet-stream\r\n"
+            f"Content-Length: {len(data)}\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+        ).encode("ascii") + data
+
+        with socket.create_connection(
+            ("127.0.0.1", self.running.port),
+            timeout=5,
+        ) as connection:
+            reader = connection.makefile("rb")
+            connection.sendall(request)
+            status_line, _, body = read_http_response(reader)
+            self.assertIn(b"409", status_line)
+            self.assertEqual(json.loads(body)["offset"], 1)
+
+            # The rejected chunk was drained, so the same connection can
+            # carry another request and the corrected offset stays readable.
+            connection.sendall(
+                b"GET /health HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Connection: close\r\n"
+                b"\r\n"
+            )
+            status_line, _, body = read_http_response(reader)
+            self.assertIn(b"200", status_line)
+            self.assertEqual(json.loads(body)["status"], "ok")
 
     def test_resume_rejects_wrong_offset(self) -> None:
         data = b"0123456789"

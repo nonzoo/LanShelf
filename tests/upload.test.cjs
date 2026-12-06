@@ -186,6 +186,43 @@ test("resumes after the server reports a different offset", async () => {
   assert.ok(server.chunkSizes.length >= 3);
 });
 
+test("re-reads the server offset when chunk responses are lost", async () => {
+  const data = Buffer.alloc(CHUNK * 2 + 99, 5);
+  const server = new FakeUploadServer();
+  let lost = 0;
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: async (url, options) => {
+      if (String(url).includes("/chunk?") && lost < 6) {
+        lost += 1;
+        if (lost === 1) {
+          // The server stores the chunk but the phone loses the reply.
+          await server.fetch(url, options);
+        }
+        throw new TypeError("Failed to fetch");
+      }
+      return server.fetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+  });
+  manager._wait = () => Promise.resolve();
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(new File([data], "lost-response.bin"));
+  const { result } = await finished;
+
+  assert.equal(result.name, "lost-response.bin");
+  assert.deepEqual(server.bytes, data);
+  assert.equal(manager.snapshot()[0].state, "done");
+  assert.equal(manager.snapshot()[0].error, null);
+});
+
 test("a stalled request times out and is retried", async () => {
   const data = Buffer.alloc(CHUNK + 20, 9);
   const file = new File([data], "stalled.bin");
@@ -225,6 +262,53 @@ test("a stalled request times out and is retried", async () => {
   assert.deepEqual(server.bytes, data);
   assert.equal(result.name, "stalled.bin");
   assert.equal(manager.snapshot()[0].state, "done");
+});
+
+test("recovers from empty or unreadable successful responses", async () => {
+  const data = Buffer.alloc(CHUNK * 2 + 9, 4);
+  const server = new FakeUploadServer();
+  let broken = 0;
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+
+  const brokenResponse = (json) => ({
+    status: 200,
+    ok: true,
+    headers: { get: () => null },
+    json,
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: (url, options) => {
+      if (broken < 2 && String(url).includes("/chunk?")) {
+        broken += 1;
+        if (broken === 1) {
+          return Promise.resolve(brokenResponse(async () => null));
+        }
+        return Promise.resolve(
+          brokenResponse(async () => {
+            throw new Error("response body was lost");
+          }),
+        );
+      }
+      return server.fetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+  });
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(new File([data], "body-lost.bin"));
+  const { result } = await finished;
+
+  assert.equal(broken, 2);
+  assert.equal(result.name, "body-lost.bin");
+  assert.deepEqual(server.bytes, data);
+  assert.equal(manager.snapshot()[0].state, "done");
+  assert.equal(manager.snapshot()[0].error, null);
 });
 
 test("a permanently stalled upload frees its slot", async () => {

@@ -22,7 +22,7 @@ from lanshelf.files import (
 )
 
 STAGING_DIR_NAME = ".lanshelf-uploads"
-CHUNK_SIZE = 4 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024
 MAX_CHUNK_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024 * 1024
 FREE_SPACE_RESERVE = 64 * 1024 * 1024
@@ -44,12 +44,14 @@ class UploadError(Exception):
         message: str,
         *,
         headers: dict[str, str] | None = None,
+        body_consumed: int = 0,
         **extra: object,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.headers = headers
+        self.body_consumed = max(0, body_consumed)
         self.extra = extra
 
 
@@ -350,6 +352,7 @@ class UploadManager:
                                 HTTPStatus.REQUEST_TIMEOUT,
                                 "upload was interrupted",
                                 offset=received + written,
+                                body_consumed=written,
                             ) from exc
                         if not chunk:
                             break
@@ -369,6 +372,7 @@ class UploadManager:
                     status,
                     "could not write the upload",
                     offset=received + written,
+                    body_consumed=written,
                 ) from exc
 
             session.updated_at = time.time()

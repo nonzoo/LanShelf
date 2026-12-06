@@ -691,7 +691,40 @@ class LanShelfHandler(BaseHTTPRequestHandler):
         )
         self._send_json(HTTPStatus.CREATED, result, False)
 
+    def _discard_request_body(self, length: int, consumed: int = 0) -> bool:
+        """Drain an unread upload chunk so its response can be delivered.
+
+        If the handler replies and closes while the phone is still sending
+        a large chunk, the connection resets and the client never sees the
+        corrected offset. Reading the remaining bytes keeps the response
+        readable and the connection reusable.
+        """
+        remaining = length - consumed
+        if remaining <= 0:
+            return True
+
+        previous_timeout = None
+        try:
+            if self.connection is not None:
+                previous_timeout = self.connection.gettimeout()
+                self.connection.settimeout(30)
+            while remaining > 0:
+                chunk = self.rfile.read(min(64 * 1024, remaining))
+                if not chunk:
+                    return False
+                remaining -= len(chunk)
+        except OSError:
+            return False
+        finally:
+            if self.connection is not None and previous_timeout is not None:
+                try:
+                    self.connection.settimeout(previous_timeout)
+                except OSError:
+                    pass
+        return True
+
     def _handle_upload_chunk(self, upload_id: str, query: str) -> None:
+        length = -1
         try:
             params = parse_qs(query, keep_blank_values=True)
             raw_offset = params.get("offset", [""])[0]
@@ -750,8 +783,12 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                     "too many transfers",
                     headers={"Retry-After": "1"},
                 ) from exc
-        except UploadError:
-            self.close_connection = True
+        except UploadError as exc:
+            if length < 0 or not self._discard_request_body(
+                length,
+                exc.body_consumed,
+            ):
+                self.close_connection = True
             raise
 
         self._send_json(HTTPStatus.OK, payload, False)
