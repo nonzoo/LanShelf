@@ -158,12 +158,12 @@ async function copyText(text) {
 }
 
 function flashCopied(button) {
-  const originalIcon = button.textContent;
+  const originalIcon = button.firstElementChild;
   const originalLabel = button.dataset.label || "Copy link";
-  button.textContent = "✓";
+  button.replaceChildren(createIcon("check"));
   button.setAttribute("aria-label", "Link copied");
   window.setTimeout(() => {
-    button.textContent = originalIcon;
+    button.replaceChildren(originalIcon);
     button.setAttribute("aria-label", originalLabel);
   }, 1500);
 }
@@ -628,7 +628,7 @@ function renderEntry(entry) {
   const icon = document.createElement("span");
   icon.className = "entry-icon";
   icon.setAttribute("aria-hidden", "true");
-  icon.textContent = iconFor(entry);
+  icon.append(createIcon(iconFor(entry)));
 
   const text = document.createElement("span");
   text.className = "entry-text";
@@ -649,7 +649,7 @@ function renderEntry(entry) {
     const chevron = document.createElement("span");
     chevron.className = "chevron";
     chevron.setAttribute("aria-hidden", "true");
-    chevron.textContent = "›";
+    chevron.append(createIcon("chevron"));
     main.append(chevron);
   }
 
@@ -662,7 +662,7 @@ function renderEntry(entry) {
   copy.title = copyLabel;
   copy.setAttribute("aria-label", copyLabel);
   copy.dataset.label = copyLabel;
-  copy.textContent = "🔗";
+  copy.append(createIcon("link"));
   copy.addEventListener("click", async () => {
     const target =
       entry.type === "dir" ? urlForPath(entry.path) : entry.view_url;
@@ -680,7 +680,7 @@ function renderEntry(entry) {
     download.download = entry.name;
     download.title = `Download ${entry.name}`;
     download.setAttribute("aria-label", `Download ${entry.name}`);
-    download.textContent = "↓";
+    download.append(createIcon("download"));
     item.append(download);
   }
 
@@ -688,25 +688,79 @@ function renderEntry(entry) {
 }
 
 function iconFor(entry) {
-  if (entry.type === "dir") return "📁";
+  if (entry.type === "dir") return "folder";
 
   const mime = entry.mime || "";
   const extension = entry.extension || "";
 
-  if (mime.startsWith("image/")) return "🖼️";
-  if (mime.startsWith("video/")) return "🎬";
-  if (mime.startsWith("audio/")) return "🎵";
-  if (mime === "application/pdf") return "📕";
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime === "application/pdf") return "pdf";
   if (["zip", "7z", "rar", "tar", "gz", "bz2", "xz"].includes(extension)) {
-    return "🗜️";
+    return "archive";
   }
   if (
     mime.startsWith("text/") ||
     ["md", "json", "js", "ts", "py", "html", "css", "csv"].includes(extension)
   ) {
-    return "📃";
+    return "text";
   }
-  return "📄";
+  return "file";
+}
+
+const iconPaths = {
+  archive: [
+    "M4 4h16v16H4z",
+    "M4 8h16",
+    "M9 4v4",
+    "M15 4v4",
+    "M10 13h4v3h-4z",
+  ],
+  audio: [
+    "M9 18V5l12-2v13",
+    "M9 18a3 2 0 1 1-6 0 3 2 0 0 1 6 0z",
+    "M21 16a3 2 0 1 1-6 0 3 2 0 0 1 6 0z",
+  ],
+  check: ["m5 12 4 4L19 6"],
+  chevron: ["m9 18 6-6-6-6"],
+  download: ["M12 4v12m-5-5 5 5 5-5", "M4 20h16"],
+  file: ["M6 3h8l5 5v13H6z", "M14 3v6h5", "M9 13h6", "M9 17h6"],
+  folder: ["M3 6h7l2 2h9v11H3z", "M3 9h18"],
+  image: [
+    "M3 4h18v16H3z",
+    "M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
+    "m21 15-5-5L5 20",
+  ],
+  link: [
+    "M10 13a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7",
+    "M14 11a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7",
+  ],
+  pdf: [
+    "M6 3h8l5 5v13H6z",
+    "M14 3v6h5",
+    "M8 16h1a1.5 1.5 0 0 0 0-3H8v5",
+    "m12 18 1.5-5H15l1.5 5",
+    "M12.5 16h3",
+  ],
+  text: ["M6 3h8l5 5v13H6z", "M14 3v6h5", "M9 13h6", "M9 17h6"],
+  video: ["M4 6h11v12H4z", "m15 10 5-3v10l-5-3z"],
+};
+
+function createIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+
+  for (const pathData of iconPaths[name] || iconPaths.file) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", pathData);
+    svg.append(path);
+  }
+
+  return svg;
 }
 
 function fillMeta(meta, entry) {

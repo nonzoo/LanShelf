@@ -20,11 +20,24 @@
     </div>
     <div class="tools">
       <button id="back" class="icon-button" type="button"
-              aria-label="Back to parent folder" hidden>←</button>
+              aria-label="Back to parent folder" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M19 12H5m7 7-7-7 7-7"></path>
+        </svg>
+      </button>
       <button id="upload" class="icon-button" type="button"
-              aria-label="Upload files" title="Upload files" hidden>⬆</button>
+              aria-label="Upload files" title="Upload files" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 16V4m-5 5 5-5 5 5M4 20h16"></path>
+        </svg>
+      </button>
       <button id="refresh" class="icon-button" type="button"
-              aria-label="Refresh folder">↻</button>
+              aria-label="Refresh folder">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M20 7v5h-5M4 17v-5h5"></path>
+          <path d="M5.5 9A7 7 0 0 1 17 6l3 6M4 12l3 6a7 7 0 0 0 11.5-3"></path>
+        </svg>
+      </button>
       <button id="logout" class="lock-button" type="button">Lock</button>
     </div>
   </header>
@@ -71,8 +84,8 @@
     </noscript>
 
     <footer class="footnote">
-      Tap a file to open it. Select files to download a zip, use ↓ for one
-      file, 🔗 to copy a link, or ⬆ to upload.
+      Tap a file to open it. Select files to download a zip, use the download
+      button for one file, the copy button for a link, or the upload button to upload.
     </footer>
   </main>
 
@@ -80,7 +93,11 @@
 
   <div id="dropzone" class="dropzone" hidden>
     <div class="dropzone-card">
-      <div class="dropzone-icon" aria-hidden="true">⬆</div>
+      <div class="dropzone-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+          <path d="M12 16V4m-5 5 5-5 5 5M4 20h16"></path>
+        </svg>
+      </div>
       <p>Drop files to upload to <strong id="drop-folder">this folder</strong>.</p>
     </div>
   </div>
