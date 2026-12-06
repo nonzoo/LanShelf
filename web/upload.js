@@ -7,6 +7,8 @@
   const RETRY_CAP_MS = 5000;
   const SPEED_WINDOW_MS = 5000;
   const DEFAULT_CHUNK = 4 * 1024 * 1024;
+  const REQUEST_TIMEOUT_MS = 90 * 1000;
+  const MAX_TIMEOUT_RETRIES = 1;
 
   class UploadError extends Error {
     constructor(message, { status = 0, code = "", offset = null } = {}) {
@@ -50,6 +52,13 @@
     return Math.min(value, 8 * 1024 * 1024);
   }
 
+  function clampTimeout(value) {
+    if (!Number.isFinite(value) || value <= 0) {
+      return REQUEST_TIMEOUT_MS;
+    }
+    return Math.max(1, Math.floor(value));
+  }
+
   class UploadManager {
     constructor({
       queue = null,
@@ -62,6 +71,7 @@
       onFinished = null,
       limit = 5,
       chunkSize = DEFAULT_CHUNK,
+      requestTimeout = REQUEST_TIMEOUT_MS,
       now = () =>
         global.performance?.now?.() ?? Date.now(),
     } = {}) {
@@ -101,12 +111,14 @@
         typeof onFinished === "function" ? onFinished : null;
       this.now = now;
       this.chunkSize = clampChunk(chunkSize);
+      this.requestTimeout = clampTimeout(requestTimeout);
 
       this.records = new Map();
       this.pending = new Map();
       this._nextKey = 1;
       this._authNotified = false;
       this._restored = false;
+      this._autoPaused = new Set();
     }
 
     setLimit(limit) {
@@ -138,7 +150,9 @@
       const record = this.records.get(queueId);
       if (!record || record.state !== "paused") return false;
 
+      this._autoPaused.delete(queueId);
       record.error = null;
+      record.authRequired = false;
       const resumed = this.queue.resume(queueId);
       if (resumed) record.state = "queued";
       this._notify();
@@ -156,6 +170,7 @@
 
       record.state = "cancelled";
       record.error = null;
+      this._autoPaused.delete(queueId);
       const cancelled = this.queue.cancel(queueId);
       this._persist();
       this._notify();
@@ -179,6 +194,7 @@
       record.authRequired = false;
       record.speed = 0;
       record.eta = null;
+      this._autoPaused.delete(queueId);
 
       const retried = this.queue.retry(queueId);
       this._notify();
@@ -195,6 +211,7 @@
       }
 
       this.records.delete(queueId);
+      this._autoPaused.delete(queueId);
       if (record.uploadId) this._discardSession(record);
       this._persist();
       this._notify();
@@ -205,6 +222,7 @@
       for (const [queueId, record] of [...this.records]) {
         if (record.state === "done" || record.state === "cancelled") {
           this.records.delete(queueId);
+          this._autoPaused.delete(queueId);
         }
       }
       this._persist();
@@ -214,9 +232,24 @@
     pauseAll() {
       for (const [queueId, record] of this.records) {
         if (record.state === "active" || record.state === "queued") {
-          this.pause(queueId);
+          if (this.pause(queueId)) this._autoPaused.add(queueId);
         }
       }
+    }
+
+    resumeAutoPaused() {
+      let resumed = false;
+
+      for (const queueId of [...this._autoPaused]) {
+        this._autoPaused.delete(queueId);
+        const record = this.records.get(queueId);
+        if (!record || record.state !== "paused") continue;
+
+        record.authRequired = false;
+        if (this.resume(queueId)) resumed = true;
+      }
+
+      return resumed;
     }
 
     retryAuthFailures() {
@@ -632,36 +665,69 @@
     async _request(url, options, signal) {
       let attempt = 0;
       let csrfRetried = false;
+      let timeoutRetries = 0;
 
       while (true) {
         this._throwIfAborted(signal);
+
+        const controller = new AbortController();
+        let timedOut = false;
+
+        const onAbort = () => controller.abort();
+        const timer = global.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, this.requestTimeout);
+
+        if (signal) {
+          if (signal.aborted) {
+            global.clearTimeout(timer);
+            throw abortError();
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
 
         const request = {
           ...options,
           credentials: "same-origin",
           cache: "no-store",
-          signal,
+          signal: controller.signal,
         };
 
-        let response;
+        let response = null;
+        let payload = null;
 
         try {
           response = await this.fetchImpl(url, request);
+          payload = await response.json().catch(() => null);
         } catch (error) {
-          if (isAbortError(error, signal)) throw abortError();
-          if (attempt >= MAX_RETRIES) {
+          if (signal?.aborted) throw abortError();
+          if (error?.name === "AbortError" && !timedOut) {
+            throw abortError();
+          }
+
+          if (timedOut) {
+            // Give a stalled request one chance to recover, then free
+            // the queue slot so the other uploads can keep moving.
+            if (timeoutRetries >= MAX_TIMEOUT_RETRIES) {
+              throw new UploadError(
+                "The server stopped responding. Check the connection and retry.",
+              );
+            }
+            timeoutRetries += 1;
+          } else if (attempt >= MAX_RETRIES) {
             throw new UploadError(
               "Can't reach the server. Check the connection and retry.",
             );
           }
+
           await this._wait(attempt, null, signal);
           attempt += 1;
           continue;
+        } finally {
+          global.clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
         }
-
-        const payload = await response
-          .json()
-          .catch(() => null);
 
         if (response.ok) {
           this._authNotified = false;

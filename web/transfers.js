@@ -138,6 +138,14 @@
     }
 
     _pump() {
+      // Derive the active count from the queued items themselves. A run
+      // that settles unexpectedly can no longer leave the queue believing
+      // every slot is still busy.
+      this.activeCount = this.items.reduce(
+        (count, item) => count + (item.state === "active" ? 1 : 0),
+        0,
+      );
+
       while (this.activeCount < this.limit) {
         const next = this.items.find((item) => item.state === "queued");
         if (!next) return;
@@ -146,20 +154,28 @@
     }
 
     _start(item) {
+      const runId = (item.runId || 0) + 1;
+      const controller = new AbortController();
+
+      item.runId = runId;
       item.state = "active";
       item.error = null;
-      item.controller = new AbortController();
+      item.controller = controller;
       this.activeCount += 1;
       this._notify();
 
       Promise.resolve()
-        .then(() => item.run({ signal: item.controller.signal }))
+        .then(() => item.run({ signal: controller.signal }))
         .then(() => {
-          if (item.state === "active") {
+          if (item.runId === runId && item.state === "active") {
             item.state = "done";
           }
         })
         .catch((error) => {
+          // A paused item may have been resumed before its aborted run
+          // settled. That older run must not overwrite the new one.
+          if (item.runId !== runId) return;
+
           if (item.state === "paused") {
             return;
           }
@@ -173,6 +189,8 @@
           item.error = error instanceof Error ? error.message : String(error);
         })
         .finally(() => {
+          if (item.runId !== runId) return;
+
           item.controller = null;
           this.activeCount -= 1;
           this._notify();

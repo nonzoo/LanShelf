@@ -186,6 +186,133 @@ test("resumes after the server reports a different offset", async () => {
   assert.ok(server.chunkSizes.length >= 3);
 });
 
+test("a stalled request times out and is retried", async () => {
+  const data = Buffer.alloc(CHUNK + 20, 9);
+  const file = new File([data], "stalled.bin");
+  const server = new FakeUploadServer();
+  const nativeFetch = server.fetch.bind(server);
+  let calls = 0;
+  let resolveFinished;
+  const finished = new Promise((resolve) => {
+    resolveFinished = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: (url, options) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      }
+      return nativeFetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+    requestTimeout: 30,
+  });
+  manager.onFinished = (record, result) => resolveFinished({ record, result });
+
+  manager.enqueue(file);
+  const { result } = await finished;
+
+  assert.ok(calls >= 2);
+  assert.deepEqual(server.bytes, data);
+  assert.equal(result.name, "stalled.bin");
+  assert.equal(manager.snapshot()[0].state, "done");
+});
+
+test("a permanently stalled upload frees its slot", async () => {
+  const server = new FakeUploadServer();
+  let stuckAttempts = 0;
+  let resolveNext;
+  const nextDone = new Promise((resolve) => {
+    resolveNext = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: (url, options) => {
+      if (
+        String(url).endsWith("/start") &&
+        String(options.body || "").includes('"stuck.bin"')
+      ) {
+        stuckAttempts += 1;
+        return new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      }
+      return server.fetch(url, options);
+    },
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+    requestTimeout: 20,
+    limit: 1,
+  });
+  manager.onFinished = (record) => {
+    if (record.name === "next.bin") resolveNext();
+  };
+
+  manager.enqueue(new File([Buffer.alloc(CHUNK)], "stuck.bin"));
+  manager.enqueue(new File([Buffer.alloc(CHUNK + 5)], "next.bin"));
+
+  await nextDone;
+
+  const [stuck, next] = manager.snapshot();
+  assert.equal(stuck.state, "failed");
+  assert.match(stuck.error, /stopped responding/);
+  assert.equal(next.state, "done");
+  assert.equal(stuckAttempts, 2);
+  assert.equal(server.finished.name, "next.bin");
+});
+
+test("uploads paused by the lock resume automatically", async () => {
+  const server = new FakeUploadServer();
+  let finished = 0;
+  let resolveAll;
+  const allDone = new Promise((resolve) => {
+    resolveAll = resolve;
+  });
+
+  const manager = new UploadManager({
+    fetchImpl: server.fetch,
+    storage: null,
+    getCsrfToken: () => "csrf-test",
+    chunkSize: CHUNK,
+    limit: 1,
+  });
+  manager.onFinished = () => {
+    finished += 1;
+    if (finished === 2) resolveAll();
+  };
+
+  manager.enqueue(new File([Buffer.alloc(CHUNK + 1)], "resume-a.bin"));
+  manager.enqueue(new File([Buffer.alloc(CHUNK + 2)], "resume-b.bin"));
+  manager.pauseAll();
+
+  assert.deepEqual(
+    manager.snapshot().map((item) => item.state),
+    ["paused", "paused"],
+  );
+
+  assert.equal(manager.resumeAutoPaused(), true);
+  await allDone;
+
+  assert.deepEqual(
+    manager.snapshot().map((item) => item.state),
+    ["done", "done"],
+  );
+});
+
 test("persists an upload while it is active and clears it when done", async () => {
   const data = Buffer.alloc(CHUNK * 2, 1);
   const file = new File([data], "persisted.bin");

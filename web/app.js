@@ -227,7 +227,10 @@ function hideLogin() {
   els.pin.value = "";
   syncUploadControls();
 
-  if (uploadManager) uploadManager.retryAuthFailures();
+  if (uploadManager) {
+    uploadManager.retryAuthFailures();
+    uploadManager.resumeAutoPaused();
+  }
   if (downloadManager) downloadManager.retryAuthFailures();
 }
 
@@ -1092,7 +1095,9 @@ function fillTransferMeta(meta, item) {
     addMeta(formatSpeed(item.speed));
     addMeta(formatDuration(item.eta));
   } else if (item.state === "queued") {
-    addMeta("Waiting for a free transfer slot.");
+    addMeta(
+      "Waiting for a free transfer slot. It starts automatically.",
+    );
   } else if (item.state === "paused") {
     addMeta("Paused.");
   } else if (item.state === "needs-file") {

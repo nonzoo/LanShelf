@@ -10,7 +10,10 @@ const {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const settle = async () => {
-  for (let index = 0; index < 25; index += 1) {
+  // Retry delays use setTimeout, which needs a real timer tick rather
+  // than a setImmediate-only loop.
+  for (let index = 0; index < 5; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
     await tick();
   }
 };

@@ -184,6 +184,54 @@ test("failed transfers can be retried", async () => {
   assert.equal(attempts, 2);
 });
 
+test("the queue recovers from a stale active count", async () => {
+  const queue = new TransferQueue({ limit: 5 });
+  let ran = false;
+
+  queue.activeCount = 5;
+  queue.add({
+    run: () => {
+      ran = true;
+    },
+  });
+
+  await settle();
+
+  assert.equal(ran, true);
+  assert.equal(queue.snapshot()[0].state, "done");
+  assert.equal(queue.activeCount, 0);
+});
+
+test("a quick pause and resume does not cancel the new run", async () => {
+  const queue = new TransferQueue({ limit: 1 });
+  const releases = [];
+  const id = queue.add({
+    run: ({ signal }) =>
+      new Promise((resolve, reject) => {
+        releases.push(resolve);
+        signal.addEventListener("abort", () => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      }),
+  });
+
+  await tick();
+  assert.equal(queue.pause(id), true);
+  assert.equal(queue.resume(id), true);
+  await tick();
+
+  assert.equal(queue.snapshot()[0].state, "active");
+  assert.equal(releases.length, 2);
+
+  releases[1]();
+  await settle();
+
+  assert.equal(queue.snapshot()[0].state, "done");
+  assert.equal(queue.activeCount, 0);
+});
+
 test("subscribers receive changes until they unsubscribe", async () => {
   const countsA = [];
   const countsB = [];
