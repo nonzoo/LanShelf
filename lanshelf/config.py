@@ -13,7 +13,6 @@ class Settings:
 
     max_transfers: int = DEFAULT_MAX_TRANSFERS
     uploads_enabled: bool = True
-    mdns_enabled: bool = True
 
     def __post_init__(self) -> None:
         if isinstance(self.max_transfers, bool) or not isinstance(
