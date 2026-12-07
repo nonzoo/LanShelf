@@ -22,10 +22,6 @@ const state = {
   maxTransfers: 5,
   uploadsEnabled: true,
   transfersCollapsed: false,
-  urls: {
-    ip: null,
-    mdns: null,
-  },
 };
 
 const els = {
@@ -33,7 +29,6 @@ const els = {
   breadcrumbs: document.getElementById("breadcrumbs"),
   topbar: document.querySelector(".topbar"),
   status: document.getElementById("status"),
-  serverUrls: document.getElementById("server-urls"),
   empty: document.getElementById("empty"),
   main: document.querySelector("main"),
   heading: document.getElementById("page-title"),
@@ -185,35 +180,6 @@ function clearStatus() {
   delete els.status.dataset.kind;
 }
 
-function renderServerUrls() {
-  const entries = [];
-
-  if (state.urls.ip) {
-    entries.push(["IP", state.urls.ip]);
-  }
-  if (state.urls.mdns) {
-    entries.push(["mDNS", state.urls.mdns]);
-  }
-
-  els.serverUrls.replaceChildren();
-  els.serverUrls.hidden = entries.length === 0;
-  if (entries.length === 0) {
-    return;
-  }
-
-  els.serverUrls.append("Server: ");
-  entries.forEach(([label, url], index) => {
-    if (index > 0) {
-      els.serverUrls.append(" · ");
-    }
-
-    const link = document.createElement("a");
-    link.href = url;
-    link.textContent = `${label}: ${url}`;
-    els.serverUrls.append(link);
-  });
-}
-
 function showLogin(message = "") {
   loadToken += 1;
   state.authenticated = false;
@@ -287,17 +253,6 @@ async function requestSession() {
       ? payload.max_transfers
       : 5;
   state.uploadsEnabled = payload?.uploads_enabled !== false;
-  state.urls = {
-    ip:
-      typeof payload?.urls?.ip === "string"
-        ? payload.urls.ip
-        : null,
-    mdns:
-      typeof payload?.urls?.mdns === "string"
-        ? payload.urls.mdns
-        : null,
-  };
-  renderServerUrls();
 
   if (uploadManager) uploadManager.setLimit(state.maxTransfers);
   if (downloadManager) downloadManager.setLimit(state.maxTransfers);

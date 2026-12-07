@@ -204,7 +204,6 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                     "uploads_enabled": (
                         self.app_server.settings.uploads_enabled
                     ),
-                    "urls": self.app_server.network_urls(),
                 },
                 head_only,
             )
@@ -448,7 +447,6 @@ class LanShelfHandler(BaseHTTPRequestHandler):
             "authenticated": authenticated,
             "max_transfers": self.app_server.settings.max_transfers,
             "uploads_enabled": self.app_server.settings.uploads_enabled,
-            "urls": self.app_server.network_urls(),
         }
 
         if authenticated:
