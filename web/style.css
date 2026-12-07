@@ -92,12 +92,20 @@ button { cursor: pointer; }
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
+.brand > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .brand-mark {
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
   width: 30px;
   height: 30px;
@@ -107,7 +115,7 @@ button { cursor: pointer; }
   font-size: 0.9rem;
 }
 
-.tools { display: flex; gap: 8px; }
+.tools { display: flex; flex: 0 0 auto; gap: 8px; }
 
 .icon-button {
   width: var(--tap);
@@ -974,6 +982,29 @@ body.has-transfers.is-transfers-collapsed {
   color: var(--text);
 }
 
-@media (max-width: 360px) {
+@media (max-width: 480px) {
+  .topbar {
+    gap: 8px;
+    padding-left: calc(10px + env(safe-area-inset-left));
+    padding-right: calc(10px + env(safe-area-inset-right));
+  }
+
+  .tools { gap: 6px; }
+
+  .icon-button {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+  }
+
+  .lock-button {
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: 10px;
+  }
+}
+
+@media (max-width: 389px) {
+  /* Keep the full wordmark only where it fits beside every control. */
   .brand > span:last-child { display: none; }
 }
