@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from html import escape
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -140,6 +141,23 @@ class LanShelfHandler(BaseHTTPRequestHandler):
     @property
     def app_server(self) -> "LanShelfServer":
         return cast("LanShelfServer", self.server)
+
+    def log_message(self, format: str, *args: object) -> None:
+        message = "%s - - [%s] %s" % (
+            self.address_string(),
+            self.log_date_time_string(),
+            format % args,
+        )
+        log = getattr(self.server, "request_log", None)
+        if log is not None:
+            log.add(message)
+        # pythonw has no stderr; logging must never break a request.
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write(message + "\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
 
     def handle(self) -> None:
         try:

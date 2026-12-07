@@ -464,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nStopping...")
     finally:
-        server.server_close()
+        server.stop()
 
     return 0
 
