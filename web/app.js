@@ -34,6 +34,7 @@ const els = {
   heading: document.getElementById("page-title"),
   filter: document.getElementById("filter"),
   sort: document.getElementById("sort"),
+  home: document.getElementById("home"),
   back: document.getElementById("back"),
   upload: document.getElementById("upload"),
   fileInput: document.getElementById("file-input"),
@@ -340,6 +341,11 @@ async function load(path, { push = false, syncUrl = true } = {}) {
 
     if (!response.ok) {
       const detail = payload?.error || `request failed (${response.status})`;
+      if (response.status === 404) {
+        throw new Error(
+          "This folder is no longer shared. Use the Home button to return to the top.",
+        );
+      }
       throw new Error(`Could not open folder: ${detail}`);
     }
 
@@ -1524,6 +1530,14 @@ els.login.addEventListener("keydown", (event) => {
 
 els.back.addEventListener("click", () => {
   if (state.parent) navigate(state.parent);
+});
+
+els.home.addEventListener("click", () => {
+  if (state.path === "/") {
+    load("/", { syncUrl: false });
+  } else {
+    navigate("/");
+  }
 });
 
 els.refresh.addEventListener("click", () => {
