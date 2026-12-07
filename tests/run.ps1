@@ -7,6 +7,7 @@ py -3.14 -m py_compile `
     lanshelf\auth.py `
     lanshelf\config.py `
     lanshelf\handler.py `
+    lanshelf\mdns.py `
     lanshelf\pairing.py `
     lanshelf\server.py `
     lanshelf\transfers.py `

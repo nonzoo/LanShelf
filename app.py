@@ -17,6 +17,7 @@ from lanshelf.config import (
     MAX_TRANSFERS_LIMIT,
     Settings,
 )
+from lanshelf.mdns import start_mdns
 from lanshelf.pairing import pairing_url
 from lanshelf.server import LanShelfServer, create_server
 
@@ -136,7 +137,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="disable uploads and make the share read-only",
     )
 
-    
+    parser.add_argument(
+        "--no-mdns",
+        action="store_true",
+        help="do not publish lanshelf.local",
+    )
+
     args = parser.parse_args(argv)
 
     if not 0 <= args.port <= 65535:
@@ -312,6 +318,28 @@ def lan_ipv4_addresses() -> list[LanAddress]:
     return addresses
 
 
+def mdns_addresses(host: str) -> list[str]:
+    if host in ("0.0.0.0", "::", ""):
+        return [
+            item.address
+            for item in lan_ipv4_addresses()
+            if not item.virtual
+        ]
+
+    if host in ("127.0.0.1", "::1", "localhost"):
+        return []
+
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        return []
+
+    if parsed.version != 4 or parsed.is_loopback:
+        return []
+
+    return [str(parsed)]
+
+
 def print_qr_code(url: str) -> None:
     try:
         import io
@@ -410,6 +438,18 @@ def print_banner(
     else:
         print("Network: unavailable (bound to loopback).")
 
+    server.primary_url = primary_url
+
+    if not server.settings.mdns_enabled:
+        print("mDNS:    disabled")
+    elif server.mdns_url:
+        print(f"mDNS:    {server.mdns_url}")
+    else:
+        print(
+            f"mDNS:    unavailable "
+            f"({server.mdns_error or 'unknown error'})"
+        )
+
     if primary_url:
         token, ttl = server.pairing.issue()
         pair_url = pairing_url(primary_url, token)
@@ -439,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(
         max_transfers=args.max_transfers,
         uploads_enabled=not args.no_uploads,
+        mdns_enabled=not args.no_mdns,
     )
 
     try:
@@ -458,6 +499,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Hint: try another port, for example --port 8001.", file=sys.stderr)
         return 1
 
+    if settings.mdns_enabled:
+        server.attach_mdns(
+            start_mdns(
+                mdns_addresses(args.bind),
+                server.server_address[1],
+            )
+        )
     print_banner(server, root, pin, generated=generated)
     try:
         server.serve_forever()
