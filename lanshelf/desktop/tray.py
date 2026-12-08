@@ -3,6 +3,8 @@ from __future__ import annotations
 import threading
 from typing import Callable
 
+from .resources import resource_root
+
 try:
     import pystray
     from PIL import Image, ImageDraw
@@ -12,6 +14,14 @@ except ImportError:
 
 
 def _icon_image():
+    try:
+        with Image.open(resource_root() / "assets" / "lanshelf.ico") as icon:
+            return icon.convert("RGBA").resize(
+                (64, 64), Image.Resampling.LANCZOS
+            )
+    except (OSError, ValueError):
+        pass
+
     image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((4, 4, 60, 60), radius=12, fill="#1f6feb")

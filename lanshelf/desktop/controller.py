@@ -9,8 +9,9 @@ from lanshelf.config import Settings
 from lanshelf.pairing import pairing_url
 from lanshelf.server import LanShelfServer, create_server
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-WEB_ROOT = PROJECT_ROOT / "web"
+from .resources import resource_root
+
+WEB_ROOT = resource_root() / "web"
 PORT_ATTEMPTS = 10
 
 

@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Packaging only. Inno Setup 6 is installed separately.
+pyinstaller>=6.16

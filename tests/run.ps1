@@ -16,11 +16,14 @@ py -3.14 -m py_compile `
     lanshelf\desktop\__init__.py `
     lanshelf\desktop\__main__.py `
     lanshelf\desktop\app.py `
+    lanshelf\desktop\context_menu.py `
     lanshelf\desktop\controller.py `
     lanshelf\desktop\firewall.py `
     lanshelf\desktop\instance.py `
+    lanshelf\desktop\resources.py `
     lanshelf\desktop\settings.py `
-    lanshelf\desktop\tray.py `
+    lanshelf\desktop\share_ipc.py `
+    lanshelf\desktop\tray.py
 
 node --check web\app.js
 node --check web\downloads.js

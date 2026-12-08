@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import argparse
 import ctypes
 import queue
+import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -11,10 +13,13 @@ from PIL import Image, ImageTk
 
 from lanshelf.auth import generate_pin
 
+from . import context_menu
 from .controller import ServerController, ServerError
 from .firewall import add_rule, rule_exists
 from .instance import acquire, focus_existing, release
+from .resources import resource_root
 from .settings import DesktopSettings
+from .share_ipc import ShareListener, send_share
 from .tray import Tray
 
 
@@ -24,7 +29,7 @@ class DesktopApp:
         self.settings = settings
         self.controller: ServerController | None = None
         self._qr_image: ImageTk.PhotoImage | None = None
-        self._actions: queue.Queue[str] = queue.Queue()
+        self._actions: queue.Queue[tuple[str, object | None]] = queue.Queue()
         self._closed = False
         self.tray = Tray(
             {
@@ -41,10 +46,27 @@ class DesktopApp:
         self.root.after(100, self._drain_actions)
         self.tray.start()
 
+        self._share_listener: ShareListener | None = ShareListener(
+            self._queue_share
+        )
+        try:
+            self._share_listener.start()
+        except OSError:
+            self._share_listener = None
+
     # ---------- UI ----------
+
+    def _set_window_icon(self) -> None:
+        icon = resource_root() / "assets" / "lanshelf.ico"
+        if icon.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon))
+            except tk.TclError:
+                pass
 
     def _build(self) -> None:
         self.root.title("LanShelf")
+        self._set_window_icon()
         self.root.geometry("560x760")
         self.root.minsize(480, 680)
 
@@ -199,6 +221,31 @@ class DesktopApp:
         )
         if chosen:
             self.folder_var.set(chosen)
+
+    def offer_share(self, path: Path) -> None:
+        folder = path.expanduser()
+        if not folder.is_dir():
+            messagebox.showerror(
+                "LanShelf", f"Folder not found:\n{folder}"
+            )
+            return
+
+        controller = self.controller
+        if controller is not None and controller.running:
+            if controller.root == folder:
+                self._show_window()
+                return
+            if not messagebox.askyesno(
+                "LanShelf",
+                f"Switch the shared folder to:\n{folder}?",
+            ):
+                self._show_window()
+                return
+            self.stop_server()
+
+        self.folder_var.set(str(folder))
+        self.start_server()
+        self._show_window()
 
     def copy_url(self) -> None:
         if self.controller and self.controller.running:
@@ -368,29 +415,40 @@ class DesktopApp:
 
     # ---------- lifecycle ----------
 
-    def _post(self, action: str) -> None:
-        self._actions.put(action)
+    def _post(self, action: str, payload: object | None = None) -> None:
+        self._actions.put((action, payload))
 
     def _drain_actions(self) -> None:
         try:
             while not self._closed:
-                self._handle_action(self._actions.get_nowait())
+                action, payload = self._actions.get_nowait()
+                self._handle_action(action, payload)
         except queue.Empty:
             pass
         if not self._closed:
             self.root.after(100, self._drain_actions)
 
-    def _handle_action(self, action: str) -> None:
+    def _show_window(self) -> None:
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def _queue_share(self, path: Path) -> None:
+        self._post("share", path)
+
+    def _handle_action(
+        self, action: str, payload: object | None = None
+    ) -> None:
         if action == "show":
-            self.root.deiconify()
-            self.root.lift()
-            self.root.focus_force()
+            self._show_window()
         elif action == "copy_url":
             self.copy_url()
         elif action == "show_qr":
-            self.root.deiconify()
-            self.root.lift()
+            self._show_window()
             self.refresh_qr()
+        elif action == "share":
+            if isinstance(payload, Path):
+                self.offer_share(payload)
         elif action == "stop":
             self.stop_server()
         elif action == "quit":
@@ -405,15 +463,125 @@ class DesktopApp:
             return
         self._closed = True
         self.tray.stop()
+        if self._share_listener is not None:
+            self._share_listener.stop()
+            self._share_listener = None
         self.stop_server()
         self.root.destroy()
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="LanShelf",
+        description="Share a folder with your phone over Wi-Fi.",
+    )
+    parser.add_argument(
+        "--share",
+        metavar="DIR",
+        help=(
+            "folder to share; if LanShelf is already running, "
+            "switch to it"
+        ),
+    )
+    menu = parser.add_mutually_exclusive_group()
+    menu.add_argument(
+        "--install-menu",
+        action="store_true",
+        help="add 'Share with LanShelf' to Explorer's folder menu",
+    )
+    menu.add_argument(
+        "--remove-menu",
+        action="store_true",
+        help="remove the Explorer folder menu entries",
+    )
+    parser.add_argument(
+        "--with-drive-menu",
+        action="store_true",
+        help="with --install-menu, also add the drive-root menu",
+    )
+    return parser.parse_args(argv)
+
+
+def resolve_share_folder(raw: str) -> Path:
+    if not raw.strip():
+        raise ValueError("No folder was supplied.")
+    try:
+        folder = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"Folder not found: {raw}") from exc
+    if not folder.is_dir():
+        raise ValueError(f"Not a folder: {folder}")
+    return folder
+
+
+def _show_error(message: str) -> None:
+    if sys.stderr is not None and not getattr(sys, "frozen", False):
+        try:
+            print(f"error: {message}", file=sys.stderr)
+            return
+        except OSError:
+            pass
+    ctypes.windll.user32.MessageBoxW(None, message, "LanShelf", 0x10)
+
+
+def _report(message: str) -> None:
+    if sys.stderr is None:
+        return
+    try:
+        print(f"error: {message}", file=sys.stderr)
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+
+    if args.install_menu:
+        try:
+            context_menu.install(
+                include_drives=args.with_drive_menu
+            )
+        except OSError as exc:
+            _report(f"could not add the Explorer menu: {exc}")
+            return 1
+        return 0
+
+    if args.remove_menu:
+        try:
+            context_menu.uninstall()
+        except OSError as exc:
+            _report(f"could not remove the Explorer menu: {exc}")
+            return 1
+        return 0
+
+    folder: Path | None = None
+    if args.share is not None:
+        try:
+            folder = resolve_share_folder(args.share)
+        except ValueError as exc:
+            _show_error(str(exc))
+            return 2
+
     handle = acquire()
     if handle is None:
+        if folder is not None:
+            try:
+                accepted = send_share(folder)
+            except ValueError as exc:
+                _show_error(str(exc))
+                return 2
+            if accepted:
+                return 0
+            focus_existing()
+            _show_error(
+                "LanShelf is already running but did not accept "
+                "the folder.\nClose LanShelf from the tray and "
+                "try again."
+            )
+            return 1
         focus_existing()
         return 0
+
     try:
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -421,7 +589,11 @@ def main() -> int:
             pass
         settings = DesktopSettings.load()
         root = tk.Tk()
-        DesktopApp(root, settings)
+        app = DesktopApp(root, settings)
+        if folder is not None:
+            root.after(
+                0, lambda target=folder: app.offer_share(target)
+            )
         root.mainloop()
         return 0
     finally:
