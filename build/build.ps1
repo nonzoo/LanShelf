@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [string]$SigningThumbprint,
+    [string]$Publisher = "CN=NazaTekh LTD"
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +12,7 @@ $Dist = Join-Path $Root "dist"
 $Work = Join-Path $Root ".build\pyinstaller"
 $Icon = Join-Path $Root "assets\lanshelf.ico"
 $Spec = Join-Path $Root "build\LanShelf.spec"
+$ContextMenu = Join-Path $Root "build\context-menu\build-context-menu.ps1"
 
 function Invoke-Python {
     param([string[]]$Arguments)
@@ -87,6 +90,19 @@ if (-not (Test-Path $Exe)) {
 }
 
 if (-not $SkipInstaller) {
+    if (-not (Test-Path $ContextMenu)) {
+        throw "Context-menu build script not found: $ContextMenu"
+    }
+    Write-Host "Generating context-menu assets..."
+    Invoke-Python @((Join-Path $Root "build\context-menu\make-msix-assets.py"))
+    Write-Host "Building context menu package..."
+    if ($SigningThumbprint) {
+        & $ContextMenu -Publisher $Publisher -CertThumbprint $SigningThumbprint
+    } else {
+        & $ContextMenu -NoSign
+        Write-Warning "Context-menu DLL and MSIX are unsigned. The Windows 11 primary menu will not appear; the installer falls back to the legacy HKCU verbs."
+    }
+
     Write-Host "Building installer..."
     & $Iscc (Join-Path $Root "build\LanShelf.iss")
     if ($LASTEXITCODE -ne 0) {

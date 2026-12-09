@@ -4,5 +4,8 @@ __pycache__/
 .build/
 dist/
 assets/lanshelf.ico
+build/context-menu/Assets/LanShelf.ico
+build/context-menu/Assets/*.png
+build/context-menu/NazaTekh-Local.cer
 build_instruction.md
 V2.md
