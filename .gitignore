@@ -4,3 +4,5 @@ __pycache__/
 .build/
 dist/
 assets/lanshelf.ico
+build_instruction.md
+V2.md

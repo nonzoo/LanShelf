@@ -60,15 +60,25 @@ def _icon() -> str:
     return str(PROJECT_ROOT / "desktop.py")
 
 
-def _write(key: str, placeholder: str) -> None:
+def _write(
+    key: str, placeholder: str, *, multiselect: bool = True
+) -> None:
     with winreg.CreateKeyEx(
         winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE
     ) as handle:
         winreg.SetValueEx(handle, "", 0, winreg.REG_SZ, MENU_LABEL)
         winreg.SetValueEx(handle, "Icon", 0, winreg.REG_SZ, _icon())
-        winreg.SetValueEx(
-            handle, "MultiSelectModel", 0, winreg.REG_SZ, "Single"
-        )
+        if multiselect:
+            winreg.SetValueEx(
+                handle, "MultiSelectModel", 0, winreg.REG_SZ, "Single"
+            )
+        else:
+            # Explorer silently drops a background verb that declares a
+            # multi-select model, so remove any value left by older builds.
+            try:
+                winreg.DeleteValue(handle, "MultiSelectModel")
+            except FileNotFoundError:
+                pass
     with winreg.CreateKeyEx(
         winreg.HKEY_CURRENT_USER,
         key + r"\command",
@@ -97,7 +107,7 @@ def _notify_shell() -> None:
 def install(*, include_drives: bool = False) -> None:
     """Add the folder verbs; optionally add the drive-root verb."""
     _write(DIRECTORY_KEY, "%1")
-    _write(BACKGROUND_KEY, "%V")
+    _write(BACKGROUND_KEY, "%V", multiselect=False)
     if include_drives:
         _write(DRIVE_KEY, "%1")
     _notify_shell()

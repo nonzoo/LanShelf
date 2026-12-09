@@ -38,3 +38,48 @@ class ContextMenuTests(unittest.TestCase):
             value,
             r'"C:\Program Files\LanShelf\LanShelf.exe" --share "%V\."',
         )
+
+    def test_background_verb_does_not_set_multiselect_model(self) -> None:
+        events: list[tuple[str, str, str]] = []
+
+        class FakeKey:
+            def __init__(self, key: str) -> None:
+                self.key = key
+
+            def __enter__(self) -> "FakeKey":
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                return False
+
+        def create_key(root, key, reserved, access):
+            return FakeKey(key)
+
+        def set_value(handle, name, reserved, value_type, value):
+            events.append((handle.key, "set", name))
+
+        def delete_value(handle, name):
+            events.append((handle.key, "delete", name))
+            raise FileNotFoundError(name)
+
+        with mock.patch.object(
+            context_menu.winreg, "CreateKeyEx", side_effect=create_key
+        ), mock.patch.object(
+            context_menu.winreg, "SetValueEx", side_effect=set_value
+        ), mock.patch.object(
+            context_menu.winreg, "DeleteValue", side_effect=delete_value
+        ), mock.patch.object(context_menu, "_notify_shell"):
+            context_menu.install()
+
+        self.assertNotIn(
+            (context_menu.BACKGROUND_KEY, "set", "MultiSelectModel"),
+            events,
+        )
+        self.assertIn(
+            (context_menu.BACKGROUND_KEY, "delete", "MultiSelectModel"),
+            events,
+        )
+        self.assertIn(
+            (context_menu.DIRECTORY_KEY, "set", "MultiSelectModel"),
+            events,
+        )
