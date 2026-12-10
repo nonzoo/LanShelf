@@ -422,7 +422,7 @@ function renderBreadcrumbs() {
       const separator = document.createElement("span");
       separator.className = "crumb-sep";
       separator.setAttribute("aria-hidden", "true");
-      separator.textContent = "/";
+      separator.textContent = "›";
       els.breadcrumbs.append(separator);
     }
 
@@ -631,10 +631,12 @@ function renderEntry(entry) {
     main.title = `Download ${entry.name}`;
   }
 
+  const kind = iconFor(entry);
   const icon = document.createElement("span");
   icon.className = "entry-icon";
+  icon.dataset.kind = kind;
   icon.setAttribute("aria-hidden", "true");
-  icon.append(createIcon(iconFor(entry)));
+  icon.append(createIcon(kind));
 
   const text = document.createElement("span");
   text.className = "entry-text";

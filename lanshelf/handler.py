@@ -43,6 +43,8 @@ STATIC_ROUTES = {
     "/static/transfers.js": ("transfers.js", "text/javascript; charset=utf-8"),
     "/static/upload.js": ("upload.js", "text/javascript; charset=utf-8"),
     "/static/downloads.js": ("downloads.js", "text/javascript; charset=utf-8"),
+    "/static/lanshelf-icon.png": ("lanshelf-icon.png", "image/png"),
+    "/favicon.ico": ("lanshelf.ico", "image/x-icon"),
 }
 
 CSP = (
@@ -225,11 +227,6 @@ class LanShelfHandler(BaseHTTPRequestHandler):
                 },
                 head_only,
             )
-            return
-
-        if path == "/favicon.ico":
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.end_headers()
             return
 
         static = STATIC_ROUTES.get(path)
@@ -938,12 +935,14 @@ class LanShelfHandler(BaseHTTPRequestHandler):
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>{status.value} · LanShelf</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main class="error-page">
     <div class="brand error-brand">
-      <span class="brand-mark" aria-hidden="true">L</span>
+      <img class="brand-logo" src="/static/lanshelf-icon.png" alt=""
+           width="28" height="28" decoding="async">
       <span>LanShelf</span>
     </div>
     <div class="error-mark" aria-hidden="true">!</div>

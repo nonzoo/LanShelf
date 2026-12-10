@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/lanshelf-logo.png" alt="LanShelf" width="170">
+  <img src="assets/lanshelf.ico" alt="LanShelf" width="170">
 </p>
 
 <h1 align="center">LanShelf</h1>
@@ -27,7 +27,7 @@ browse, stream, download, or upload files over your local network.
 </p>
 
 <p align="center">
-  <em>Uploads, ZIP downloads, live progress, and the queue — all from the phone.</em>
+  <em>Uploadslive progress all from the phone.</em>
 </p>
 
 ## Features
