@@ -24,7 +24,7 @@ install it with -Install.
 
 .PARAMETER DevRegister
 Register the loose package for development. This requires Developer Mode
-and copies LanShelfShell.dll plus Assets\LanShelf.ico to -InstallDir.
+and copies LanShelfShell.dll plus the icon assets to -InstallDir.
 The DLL must be signed with a certificate trusted by the current user for
 the command to appear in the Windows 11 primary context menu.
 
@@ -98,7 +98,11 @@ function Copy-ExternalFiles {
     Copy-Item (Join-Path $Out 'LanShelfShell.dll') $InstallDir -Force
     $assetDir = Join-Path $InstallDir 'Assets'
     New-Item -ItemType Directory -Path $assetDir -Force | Out-Null
-    Copy-Item (Join-Path $Here 'Assets\LanShelf.ico') $assetDir -Force
+
+    # A sparse package resolves its declared logo paths against the external
+    # install location. If these PNGs are missing there, Windows draws a blank
+    # taskbar icon for the package-hosted LanShelf process.
+    Copy-Item (Join-Path $Here 'Assets\*') $assetDir -Force
 }
 
 if ($Uninstall) {
@@ -217,7 +221,9 @@ if (-not $NoSign) {
 }
 
 New-Item -ItemType Directory -Path (Join-Path $Out 'Assets') -Force | Out-Null
-Copy-Item (Join-Path $Here 'Assets\LanShelf.ico') (Join-Path $Out 'Assets') -Force
+# Include the PNGs here as well: the installer copies this folder into the
+# external install location, where the shell resolves the package logos.
+Copy-Item (Join-Path $Here 'Assets\*') (Join-Path $Out 'Assets') -Force
 Copy-Item (Join-Path $Here 'register-context-menu.ps1') $Out -Force
 Copy-Item (Join-Path $Here 'unregister-context-menu.ps1') $Out -Force
 

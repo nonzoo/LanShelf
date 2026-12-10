@@ -38,6 +38,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\dist\LanShelf\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\context-menu\LanShelfShell.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\context-menu\Assets\LanShelf.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
+; The sparse package resolves its logo paths against this external install
+; folder. Without the PNGs the taskbar shows a blank icon for the
+; package-hosted process.
+Source: "..\dist\context-menu\Assets\*.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
 Source: "..\dist\context-menu\LanShelf.ContextMenu.msix"; DestDir: "{app}\ContextMenu"; Flags: ignoreversion
 Source: "..\dist\context-menu\register-context-menu.ps1"; DestDir: "{app}\ContextMenu"; Flags: ignoreversion
 Source: "..\dist\context-menu\unregister-context-menu.ps1"; DestDir: "{app}\ContextMenu"; Flags: ignoreversion
