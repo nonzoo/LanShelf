@@ -66,6 +66,8 @@ Create a GitHub Release for `v2.1.0`:
 
 - Title: `LanShelf 2.1.0`
 - Mark **This is a pre-release** while the build is not signed by a public CA.
+  GitHub's `/releases/latest` link ignores pre-releases, so the README points
+  to the Releases page instead.
 - Attach `dist\LanShelf-2.1.0-setup.exe`.
 - Attach `SHA256SUMS.txt`.
 - Paste the release notes below and adjust if needed.

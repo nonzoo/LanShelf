@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nonzoo/LanShelf/releases/latest">Download</a>
+  <a href="https://github.com/nonzoo/LanShelf/releases">Download</a>
   ·
   <a href="https://github.com/nonzoo/LanShelf/issues">Report an issue</a>
   ·
@@ -44,7 +44,8 @@ browse, stream, download, or upload files over your local network.
 ## Install
 
 Download the latest installer from the
-[Releases page](https://github.com/nonzoo/LanShelf/releases/latest):
+[Releases page](https://github.com/nonzoo/LanShelf/releases). The first
+self-signed build is published as a pre-release:
 
 ```text
 LanShelf-2.1.0-setup.exe
