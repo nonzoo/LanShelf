@@ -65,7 +65,7 @@ git push origin v2.1.0
 Create a GitHub Release for `v2.1.0`:
 
 - Title: `LanShelf 2.1.0`
-- Mark **This is a pre-release** while the build is self-signed.
+- Mark **This is a pre-release** while the build is not signed by a public CA.
 - Attach `dist\LanShelf-2.1.0-setup.exe`.
 - Attach `SHA256SUMS.txt`.
 - Paste the release notes below and adjust if needed.
@@ -93,8 +93,8 @@ Share a folder with your phone over Wi-Fi. No cloud, no accounts.
 ### Install
 
 1. Download `LanShelf-2.1.0-setup.exe`.
-2. Windows SmartScreen may warn because this beta is self-signed:
-   choose **More info → Run anyway**.
+2. Windows SmartScreen may warn because this beta is not signed by a public
+   certificate authority: choose **More info → Run anyway**.
 3. When asked to trust the LanShelf certificate:
    - **Yes** enables the Windows 11 primary context menu and elevates only the
      trust helper.

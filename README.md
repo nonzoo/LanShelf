@@ -56,8 +56,9 @@ install or run the app.
 
 > **Beta and code signing**
 >
-> This build is self-signed, so Windows SmartScreen may show
-> **"Windows protected your PC"**. Choose **More info → Run anyway**.
+> This build is not signed by a public certificate authority, so Windows
+> SmartScreen may show **"Windows protected your PC"**. Choose
+> **More info → Run anyway**.
 >
 > The installer also asks whether to trust the LanShelf certificate. **Yes**
 > enables the Windows 11 primary **Share with LanShelf** menu and elevates only
