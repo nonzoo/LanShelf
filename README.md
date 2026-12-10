@@ -22,6 +22,14 @@ browse, stream, download, or upload files over your local network.
 
 ![tests](https://github.com/nonzoo/LanShelf/actions/workflows/tests.yml/badge.svg)
 
+<p align="center">
+  <img src="assets/transfer-queue.png" alt="LanShelf transfer queue on a phone showing a completed ZIP download and active uploads" width="360">
+</p>
+
+<p align="center">
+  <em>Uploads, ZIP downloads, live progress, and the queue — all from the phone.</em>
+</p>
+
 ## Features
 
 - **Instant sharing** — pick a folder, start the server, scan the QR code.
